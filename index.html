@@ -599,13 +599,29 @@ function cleanArms(root) {
     }
   }
   const med = (a) => a.sort((p, q) => p - q)[a.length >> 1] / 255;
-  const skin = rs.length ? new THREE.Color().setRGB(med(rs), med(gs), med(bs), THREE.SRGBColorSpace) : new THREE.Color(0xc8914c);
+  let skin = rs.length ? new THREE.Color().setRGB(med(rs), med(gs), med(bs), THREE.SRGBColorSpace) : new THREE.Color(0xc8914c);
+  // M.armColorFrom: match the arms to other parts (the legs). The arms' texture is scaled so its typical
+  // warm skin texel becomes theirs, and the removed ink lines are filled with that colour too.
+  const ratio = new THREE.Vector3(1, 1, 1);
+  if (M.armColorFrom) {
+    const warm = (parts) => { const c = [[], [], []];
+      for (const m of parts) { const uv = m.geometry.attributes.uv, ix = m.geometry.index;
+        for (let t = 0; t < ix.count; t += 3) {
+          let u = 0, v = 0; for (let k = 0; k < 3; k++) { u += uv.getX(ix.getX(t + k)) / 3; v += uv.getY(ix.getX(t + k)) / 3; }
+          const x = Math.min(N - 1, Math.floor(u * N)), y = Math.min(N - 1, Math.floor((map.flipY ? 1 - v : v) * N)), o = (y * N + x) * 4;
+          if (px[o] - px[o + 2] > 25 && px[o] > 50) for (let k = 0; k < 3; k++) c[k].push(px[o + k]);
+        } }
+      return c[0].length ? new THREE.Color().setRGB(med(c[0]), med(c[1]), med(c[2]), THREE.SRGBColorSpace) : null; };
+    const from = warm(M.armColorFrom.map(n => root.getObjectByName(n)).filter(Boolean)), own = warm(arms);
+    if (from && own) { ratio.set(from.r / own.r, from.g / own.g, from.b / own.b); skin = from; }   // linear-space ratio
+    window.armColorFrom = from && '#' + from.getHexString();
+  }
   const mat = arms[0].material.clone();
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uSkin = { value: skin };
-    sh.fragmentShader = 'uniform vec3 uSkin;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+    sh.uniforms.uSkin = { value: skin }; sh.uniforms.uRatio = { value: ratio };
+    sh.fragmentShader = 'uniform vec3 uSkin; uniform vec3 uRatio;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
       { float l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-        diffuseColor.rgb = mix(diffuseColor.rgb, uSkin, smoothstep(0.30, 0.06, l)); }`);
+        diffuseColor.rgb = mix(diffuseColor.rgb * uRatio, uSkin, smoothstep(0.30, 0.06, l)); }`);
   };
   mat.customProgramCacheKey = () => 'arm-no-outline';
   for (const m of arms) m.material = mat;
@@ -1187,7 +1203,7 @@ const MODELS = {
     arms: ['tripo_part_6', 'tripo_part_7'] },   // hands only: the camo sleeves run down to the wrists
   three: { label: 'Bagel Boy 3', urls: ['bagel-boy-3.glb', '/_blob/d9f398bb8d4257a9c6d6ec69d05e25f9'], front: 'z', boneMap: UE_BONES,
     body: 'tripo_part_0', cap: ['tripo_part_1'], cig: 'tripo_part_14', wisp: 'tripo_part_20', cigLength: 0.8,
-    arms: ['tripo_part_15', 'tripo_part_9', 'tripo_part_4', 'tripo_part_7'],
+    arms: ['tripo_part_15', 'tripo_part_9', 'tripo_part_4', 'tripo_part_7'], armColorFrom: ['tripo_part_11', 'tripo_part_12', 'tripo_part_16', 'tripo_part_17'],   // arms the colour of the legs
     // bracelets ride on the wrists; the skateboard is tucked under the left arm, which holds still
     rigid: { tripo_part_8: 'RightHand', tripo_part_18: 'RightHand', tripo_part_13: 'LeftHand', tripo_part_19: 'LeftHand', tripo_part_3: 'LeftForeArm' },
     still: ['LeftArm', 'LeftForeArm', 'LeftHand'], hinge: true, wristRide: 0.5,
