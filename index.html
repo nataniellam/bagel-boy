@@ -887,8 +887,9 @@ function installStretch() {
   const computeHand = () => {
     hand.updateMatrix();
     if (!on()) return void hand.matrixWorld.multiplyMatrices(hand.parent.matrixWorld, hand.matrix);
+    foreFrame(U);   // (uses p and L itself, so it goes first)
     p.copy(hand.position).applyMatrix4(axisScale(SF, stretch.axF, stretch.fore));
-    hand.matrixWorld.multiplyMatrices(foreFrame(U), L.compose(p, hand.quaternion, hand.scale));   // hand keeps its size
+    hand.matrixWorld.multiplyMatrices(U, L.compose(p, hand.quaternion, hand.scale));   // hand keeps its size
   };
   for (const [b, compute] of [[fore, computeFore], [hand, computeHand]]) {
     b.updateMatrixWorld = function () { compute(); this.matrixWorldNeedsUpdate = false; for (const c of this.children) c.updateMatrixWorld(true); };
@@ -896,6 +897,45 @@ function installStretch() {
   }
 }
 const applyStretch = (a, f) => { stretch.arm = a; stretch.fore = f; if (stretch.y) bones.RightArm.bone.scale.set(1, a, 1); bones.RightArm.bone.matrixWorldNeedsUpdate = true; };
+// Skin past a joint that still follows the bone above it gets flung outward when that bone
+// stretches (a 2× upper arm pushes the forearm's skin 2× as far from the shoulder). Here, in the rest
+// pose, each such vertex hands that weight to the next bone down, fading in around the joint.
+function untangleStretchWeights(root) {
+  const W = (o) => o.getWorldPosition(new THREE.Vector3());
+  const chain = [['RightArm', 'RightForeArm', 'RightShoulder'], ['RightForeArm', 'RightHand', 'RightArm']].map(([a, b, c]) => {
+    const A = W(bones[a].bone), B = W(bones[b].bone), axis = B.clone().sub(A), L = axis.length();
+    return { bone: bones[a].bone, next: bones[b].bone, prev: bones[c]?.bone, A, axis: axis.normalize(), L };
+  });
+  const v = new THREE.Vector3(); let moved = 0;
+  root.updateMatrixWorld(true);
+  root.traverse(m => {
+    if (!m.isSkinnedMesh) return;
+    const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+    for (const c of chain) {
+      const j = m.skeleton.bones.indexOf(c.bone), jn = m.skeleton.bones.indexOf(c.next), jp = c.prev ? m.skeleton.bones.indexOf(c.prev) : -1;
+      if (j < 0 || jn < 0) continue;
+      for (let i = 0; i < si.count; i++) {
+        let k = -1; for (let q = 0; q < 4; q++) if (si.getComponent(i, q) === j && sw.getComponent(i, q) > 0) k = q;
+        if (k < 0) continue;
+        m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld);
+        const s = v.sub(c.A).dot(c.axis) / c.L;
+        // past the joint below → the next bone; behind the joint above (inside the body) → the bone above
+        const fn = THREE.MathUtils.smoothstep(s, 0.85, 1.02), fp = jp >= 0 ? 1 - THREE.MathUtils.smoothstep(s, -0.02, 0.12) : 0;
+        if (fn <= 0 && fp <= 0) continue;
+        const w0 = sw.getComponent(i, k);
+        const w8 = {}; for (let q = 0; q < 4; q++) { const wq = sw.getComponent(i, q); if (wq > 0) w8[si.getComponent(i, q)] = (w8[si.getComponent(i, q)] || 0) + wq; }
+        if (fn > 0) { w8[j] -= w0 * fn; w8[jn] = (w8[jn] || 0) + w0 * fn; }
+        if (fp > 0) { w8[j] -= w0 * fp; w8[jp] = (w8[jp] || 0) + w0 * fp; }
+        const e = Object.entries(w8).filter(([, x]) => x > 1e-4).sort((a, b) => b[1] - a[1]).slice(0, 4), tot = e.reduce((a, [, x]) => a + x, 0);
+        si.setXYZW(i, ...[0, 1, 2, 3].map(q => e[q] ? +e[q][0] : 0));
+        sw.setXYZW(i, ...[0, 1, 2, 3].map(q => e[q] ? e[q][1] / tot : 0));
+        moved++;
+      }
+    }
+    si.needsUpdate = sw.needsUpdate = true;
+  });
+  window.untangled = moved;
+}
 const MAX_STRETCH = 2.6;
 function setupSmoking(root) {
   if (!mouth.frontWorld || !cigEnds.filter.parent || !bones.RightArm) return;
@@ -905,6 +945,7 @@ function setupSmoking(root) {
   scene.add(mouthMarks.front, mouthMarks.back);
   bones.Spine2.bone.attach(mouthMarks.front); bones.Spine2.bone.attach(mouthMarks.back);
 
+  untangleStretchWeights(root);
   installStretch();
   const front = window.hole.axis.clone().multiplyScalar(FRONT_SIGN).normalize();
   const target = mouth.frontWorld.clone().addScaledVector(front, 0.008);
@@ -949,11 +990,13 @@ function setupSmoking(root) {
   // points along the arm that must stay out, with a rough thickness for each part
   // (the top of the upper arm is left out: it's where the arm joins the bagel's side)
   const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb'].flatMap(f => [1, 2, 3, 4].map(n => bones['RightHand' + f + n]?.bone)).filter(Boolean);
+  // where the shoulder sits inside the bagel's side (M.hinge rigs), check more of the upper arm
+  const upperSamples = M.hinge ? [0.3, 0.45, 0.6, 0.8] : [0.6, 0.8];
   const mid1 = bones.RightHandMiddle1?.bone, cf = new THREE.Vector3(), ct = new THREE.Vector3();
   const penetration = () => {
     B[0].bone.getWorldPosition(sh); fore.getWorldPosition(el); B[2].bone.getWorldPosition(hd);
     let pen = 0;
-    for (const t of [0.6, 0.8]) pen += depth(q.copy(sh).lerp(el, t), 0.03) ** 2;
+    for (const t of upperSamples) pen += depth(q.copy(sh).lerp(el, t), 0.03) ** 2;
     for (const t of [0, 0.25, 0.5, 0.75, 1]) pen += depth(q.copy(el).lerp(hd, t), 0.025) ** 2;
     if (mid1) { const m = mid1.getWorldPosition(new THREE.Vector3()); pen += depth(q.copy(hd).lerp(m, 0.5), 0.022) ** 2 + depth(m, 0.015) ** 2; }
     for (const b of FINGERS) pen += depth(b.getWorldPosition(q), 0.009) ** 2;
@@ -992,9 +1035,16 @@ function setupSmoking(root) {
     }
     B.forEach((b, i) => b.bone.quaternion.copy(qFull[i])); applyStretch(p[9], p[10]);
     c += 0.000002 * p.slice(0, 9).reduce((a, x) => a + x * x, 0);  // prefer smaller rotations
-    c += 0.0004 * ((p[9] - 1) ** 2 + (p[10] - 1) ** 2);            // ...and as little stretch as will do
+    // a real elbow is a hinge and a wrist barely twists: on rigs whose arm skin collapses when
+    // twisted (M.hinge), keep the forearm to its bend and the hand's twist small
+    if (hinge) c += 0.002 * (p[3 + hinge.ft] ** 2 + p[3 + hinge.fs] ** 2) + 0.002 * Math.max(0, Math.abs(p[6 + hinge.ht]) - 0.35) ** 2;
+    // ...and as little stretch as will do (M.hinge rigs: stretch the forearm rather than the upper arm,
+    // so the elbow stays near his side instead of jutting out in front)
+    c += hinge ? 0.004 * (p[9] - 1) ** 2 + 0.0003 * (p[10] - 1) ** 2 : 0.0004 * ((p[9] - 1) ** 2 + (p[10] - 1) ** 2);
+    if (hinge) c += 0.05 * Math.max(0, d.y) ** 2;                      // and firmly never tilted up
     return c;
   };
+  const hinge = M.hinge && { ft: GA.RightForeArm.twist[0], fs: GA.RightForeArm.side[0], ht: GA.RightHand.twist[0] };
   smoking.solveStart = performance.now();
   let best = null, bestC = Infinity;
   const seeds = [[0, 0, -1.2, 0, 0, -1.8, 1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, -1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, -1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 0], [0.4, 0, -1.0, 0, 0, -2.2, 0, 0.5, 0], [-0.3, 0.3, -1.4, 0, 0, -1.6, 0, -0.5, 0], [0.2, -0.4, -0.8, 0, 0.3, -2.0, 0.3, 0, 0.3]];
@@ -1126,7 +1176,7 @@ const MODELS = {
     arms: ['tripo_part_15', 'tripo_part_9', 'tripo_part_4', 'tripo_part_7'],
     // bracelets ride on the wrists; the skateboard is tucked under the left arm, which holds still
     rigid: { tripo_part_8: 'RightHand', tripo_part_18: 'RightHand', tripo_part_13: 'LeftHand', tripo_part_19: 'LeftHand', tripo_part_3: 'LeftForeArm' },
-    still: ['LeftArm', 'LeftForeArm', 'LeftHand'],
+    still: ['LeftArm', 'LeftForeArm', 'LeftHand'], hinge: true,
     dangle: ['tripo_part_10'] },   // keychain on the shorts
 };
 let M = null, modelRoot = null, loadToken = 0;
