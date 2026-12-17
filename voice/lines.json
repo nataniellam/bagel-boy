@@ -1,0 +1,11 @@
+{
+  "model": "eleven_multilingual_v2",
+  "voice_settings": { "stability": 0.45, "similarity_boost": 0.8, "style": 0.25, "speed": 0.95, "use_speaker_boost": true },
+  "lines": [
+    { "id": "greeting", "text": "Yo! Fresh bagels, every morning. Come through." },
+    { "id": "recommend", "text": "You want my advice? Get the everything with a schmear. Trust me." },
+    { "id": "boiled", "text": "Boiled, then baked. That's how you know it's the real deal." },
+    { "id": "early", "text": "Early bird gets the warm ones, you know what I'm sayin'?" },
+    { "id": "thanks", "text": "Appreciate you. See you tomorrow, alright?" }
+  ]
+}

@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bagel mascot — talking</title>
+<meta name="claude:search" content="An interactive 3D bagel mascot in a trucker cap and red sneakers who talks, smokes and turns to follow the cursor. Pick a recorded line or type one, and the bagel hole moves as a lip-synced mouth while a speech bubble shows the words. A talking cartoon character or animated brand mascot viewer.">
+<style>
+  :root { --ink: #1b1712; --paper: #f3efe6; --red: #e0352b; }
+  /* The page has its own light look: don't let a dark-mode viewer (e.g. claude.ai) restyle the controls. */
+  :root, :root[data-theme] { color-scheme: light; }
+  button, input, select, label.btn, #lineList { color: var(--ink); background-color: #fff; }
+  html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink);
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  #panel { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    width: min(640px, calc(100% - 32px)); background: #fff; border: 2px solid var(--ink);
+    border-radius: 16px; box-shadow: 4px 4px 0 var(--ink); padding: 12px; box-sizing: border-box; }
+  #bubble { position: fixed; left: 50%; top: 24px; transform: translateX(-50%);
+    max-width: min(560px, calc(100% - 32px)); background: #fff; border: 2px solid var(--ink);
+    border-radius: 18px; padding: 10px 16px; font-size: 18px; font-weight: 600;
+    box-shadow: 3px 3px 0 var(--ink); opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #bubble.on { opacity: 1; }
+  .row { display: flex; gap: 8px; }
+  .row + .row { margin-top: 8px; }
+  input[type=text] { flex: 1; font: inherit; font-size: 16px; padding: 10px 12px;
+    border: 2px solid var(--ink); border-radius: 10px; min-width: 0; }
+  button, label.btn { font: inherit; font-weight: 700; font-size: 14px; padding: 10px 14px;
+    border: 2px solid var(--ink); border-radius: 10px; background: #fff; cursor: pointer;
+    white-space: nowrap; display: inline-flex; align-items: center; }
+  button.primary { background: var(--red); color: #fff; }
+  #say, #playLine { flex: 0 0 112px; justify-content: center; }
+  button[hidden] { display: none; }
+  button.active { background: var(--ink); color: #fff; }
+  button:active, label.btn:active { transform: translate(1px, 1px); }
+  input[type=file] { display: none; }
+  select { flex: 1; min-width: 0; font: inherit; font-size: 15px; padding: 9px 10px; border: 2px solid var(--ink); border-radius: 10px; background: #fff; }
+  .row[hidden], select[hidden] { display: none; }
+  .pick { flex: 1; min-width: 0; position: relative; }
+  #lineBtn { width: 100%; justify-content: space-between; gap: 8px; font-weight: 500; font-size: 15px; }
+  #lineLabel { overflow: hidden; text-overflow: ellipsis; }
+  #lineList { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); margin: 0; padding: 6px; list-style: none;
+    background: #fff; border: 2px solid var(--ink); border-radius: 12px; box-shadow: 4px 4px 0 var(--ink); z-index: 5; }
+  #lineList li { padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1.3; }
+  #lineList li:hover, #lineList li.cur { background: var(--paper); }
+  #lineList li[aria-selected=true] { font-weight: 700; }
+  .hint { align-self: center; font-size: 13px; font-weight: 700; }
+  .meter { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .meter i { flex: 1; height: 8px; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; }
+  .meter b { display: block; height: 100%; width: 0; background: var(--red); }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; font-weight: 700; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="loading">Loading the bagel…</div>
+<div id="bubble"></div>
+<div id="panel">
+  <div class="row">
+    <input id="line" type="text" value="Yo! Fresh bagels, every morning. Come through." aria-label="What should the mascot say?">
+    <button id="say" class="primary">Say it</button>
+  </div>
+  <div class="row" id="linesRow">
+    <select id="voicePick" aria-label="Voice" style="flex: 0 0 auto; max-width: 42%" hidden></select>
+    <select id="voiceLine" hidden></select>
+    <div class="pick">
+      <button id="lineBtn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Line to say"><span id="lineLabel"></span><svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+      <ul id="lineList" role="listbox" hidden></ul>
+    </div>
+    <button id="playLine" class="primary">Play line</button>
+  </div>
+  <div class="row" id="previewRow" hidden>
+    <span class="hint">Voice previews:</span>
+  </div>
+  <div class="row">
+    <button id="mic" hidden>Use mic</button>
+    <label class="btn">Play audio file<input id="file" type="file" accept="audio/*"></label>
+    <div class="meter">mouth <i><b id="lvl"></b></i></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- scene ----------
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.shadowMap.enabled = true;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.01, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(2, 4, 3); sun.castShadow = true;
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.ShadowMaterial({ opacity: 0.18 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+scene.add(ground);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- mouth (the bagel hole) ----------
+// Found by casting rays at the front of the body and looking for the enclosed gap.
+const mouth = { mesh: null, verts: null, base: null, open: 0, target: 0 };
+window.mouth = mouth;
+
+function findHole(root, mesh) {
+  // Look at the body from the front (try +Z, then +X) and find the enclosed gap: the bagel hole.
+  const pos = mesh.geometry.attributes.position, index = mesh.geometry.index;
+  const P = new Float32Array(pos.count * 3), v = new THREE.Vector3();
+  for (let k = 0; k < pos.count; k++) { v.fromBufferAttribute(pos, k).applyMatrix4(mesh.matrixWorld); P.set([v.x, v.y, v.z], k * 3); }
+  const box = new THREE.Box3().setFromBufferAttribute(new THREE.BufferAttribute(P, 3));
+  const N = 96;
+  const tryAxis = (f, h) => {          // f = front axis index, h = horizontal axis index (y is up)
+    const y0 = box.min.y, y1 = box.max.y, h0 = box.min.getComponent(h), h1 = box.max.getComponent(h);
+    const hit = Array.from({ length: N }, () => new Array(N).fill(false));
+    const mark = (y, x) => {
+      const j = Math.floor((y - y0) / (y1 - y0) * N), i = Math.floor((x - h0) / (h1 - h0) * N);
+      if (j >= 0 && i >= 0 && j < N && i < N) hit[j][i] = true;
+    };
+    const triCount = index ? index.count / 3 : pos.count / 3;
+    for (let t = 0; t < triCount; t++) {
+      const a = (index ? index.getX(t * 3) : t * 3) * 3, b = (index ? index.getX(t * 3 + 1) : t * 3 + 1) * 3, c = (index ? index.getX(t * 3 + 2) : t * 3 + 2) * 3;
+      for (const [wa, wb, wc] of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [.5, .5, 0], [0, .5, .5], [.5, 0, .5], [1 / 3, 1 / 3, 1 / 3]])
+        mark(P[a + 1] * wa + P[b + 1] * wb + P[c + 1] * wc, P[a + h] * wa + P[b + h] * wb + P[c + h] * wc);
+    }
+    // Flood-fill empty cells from the border; empty cells it can't reach are the hole.
+    const seen = hit.map(r => r.map(() => false)), stack = [];
+    for (let k = 0; k < N; k++) stack.push([0, k], [N - 1, k], [k, 0], [k, N - 1]);
+    while (stack.length) {
+      const [j, i] = stack.pop();
+      if (j < 0 || i < 0 || j >= N || i >= N || seen[j][i] || hit[j][i]) continue;
+      seen[j][i] = true;
+      stack.push([j + 1, i], [j - 1, i], [j, i + 1], [j, i - 1]);
+    }
+    // Keep the biggest enclosed region (ignores tiny specks between triangles).
+    const lab = hit.map(r => r.map(() => 0)); let best = null, id = 0;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      if (hit[j][i] || seen[j][i] || lab[j][i]) continue;
+      id++; const st = [[j, i]]; let n = 0, sy = 0, sx = 0;
+      while (st.length) {
+        const [a, b] = st.pop();
+        if (a < 0 || b < 0 || a >= N || b >= N || hit[a][b] || seen[a][b] || lab[a][b]) continue;
+        lab[a][b] = id; n++; sy += a; sx += b;
+        st.push([a + 1, b], [a - 1, b], [a, b + 1], [a, b - 1]);
+      }
+      if (!best || n > best.n) best = { n, sy, sx };
+    }
+    if (!best || best.n < 6) return null;
+    const cy = y0 + (y1 - y0) * (best.sy / best.n + 0.5) / N, cx = h0 + (h1 - h0) * (best.sx / best.n + 0.5) / N;
+    const center = box.getCenter(new THREE.Vector3()); center.y = cy; center.setComponent(h, cx);
+    const axis = new THREE.Vector3(); axis.setComponent(f, 1);
+    return { center, axis, n: best.n, radius: Math.sqrt(best.n * ((y1 - y0) / N) * ((h1 - h0) / N) / Math.PI) };
+  };
+  const a = tryAxis(2, 0), b = tryAxis(0, 2);
+  return (a && (!b || a.n >= b.n)) ? a : b;
+}
+
+function setupMouth(root, mesh) {
+  const hole = findHole(root, mesh);
+  window.hole = hole;
+  if (!hole) { console.warn('hole not found'); return; }
+  // World (bind pose) -> geometry local
+  const inv = mesh.matrixWorld.clone().invert();
+  const c = hole.center.clone().applyMatrix4(inv);
+  const a = hole.axis.clone().transformDirection(inv).normalize();
+  const scale = new THREE.Vector3().setFromMatrixScale(mesh.matrixWorld).x;
+  const r0 = hole.radius / scale;
+  // "up" in local space, perpendicular to the axis
+  const up = new THREE.Vector3(0, 1, 0).transformDirection(inv);
+  up.sub(a.clone().multiplyScalar(up.dot(a))).normalize();
+  const side = new THREE.Vector3().crossVectors(a, up).normalize();
+
+  const pos = mesh.geometry.attributes.position;
+  const reach = r0 * 2.4;
+  const idx = [], data = [];
+  const v = new THREE.Vector3(), p = new THREE.Vector3();
+  for (let k = 0; k < pos.count; k++) {
+    v.fromBufferAttribute(pos, k).sub(c);
+    const depth = v.dot(a);
+    p.copy(v).sub(a.clone().multiplyScalar(depth));
+    const d = p.length();
+    if (d > reach || d < 1e-6) continue;
+    const u = p.dot(up) / d, s = p.dot(side) / d;   // unit direction in the mouth plane
+    // falloff: full movement at the rim, fading out by `reach`
+    const t = THREE.MathUtils.clamp((d - r0) / (reach - r0), 0, 1);
+    const w = d <= r0 ? 1 : (1 - t) * (1 - t) * (3 - 2 * (1 - t)) * 0 + Math.pow(1 - t, 2);
+    idx.push(k);
+    data.push(u, s, w);
+  }
+  mouth.mesh = mesh; mouth.verts = idx; mouth.data = data;
+  mouth.base = Float32Array.from(pos.array);
+  mouth.up = up; mouth.side = side; mouth.r0 = r0;
+  // Front face of the hole (for bringing the cigarette to it and exhaling from it), in world space.
+  let front = -Infinity;
+  for (let n = 0; n < idx.length; n++) if (data[n * 3 + 2] > 0.5) { v.fromBufferAttribute(pos, idx[n]).sub(c); front = Math.max(front, v.dot(a)); }
+  mouth.frontWorld = c.clone().addScaledVector(a, front).applyMatrix4(mesh.matrixWorld);
+  mouth.centerWorld = hole.center.clone();
+  console.log('mouth verts', idx.length, 'radius', r0);
+}
+
+// How far the hole moves, as a fraction of its radius. Lower = subtler.
+// open: stretch when opening · close: squeeze when shutting · width: sideways stretch / rounding · drop: lower-lip drop
+const MOUTH_STRENGTH = { open: 0.6, close: 0.55, width: 0.35, drop: 0.12 };
+// Resting size of the hole compared with the model (1 = as modelled).
+const MOUTH_SIZE = 0.8;
+window.MOUTH_STRENGTH = MOUTH_STRENGTH;
+function applyMouth(open, width) {
+  if (!mouth.mesh) return;
+  const pos = mouth.mesh.geometry.attributes.position;
+  const arr = pos.array, base = mouth.base, { up, side, r0, data } = mouth;
+  // open: vertical (-0.6 shut .. 1 wide open). width: horizontal (-0.6 rounded "oo" .. 1 stretched "ee").
+  const G = MOUTH_STRENGTH;
+  // Shapes scale with the smaller hole; the rim is pulled inward to the new size.
+  const scale = MOUTH_SIZE, shrink = r0 * (MOUTH_SIZE - 1);
+  const tall = scale * r0 * (open >= 0 ? G.open : G.close) * open, wide = scale * r0 * G.width * width, drop = scale * r0 * G.drop * Math.max(open, 0);
+  for (let n = 0; n < mouth.verts.length; n++) {
+    const k = mouth.verts[n], o = k * 3;
+    const u = data[n * 3], s = data[n * 3 + 1], w = data[n * 3 + 2];
+    const du = (u * (tall + shrink) - (u < 0 ? drop * -u : 0)) * w;
+    const ds = s * (wide + shrink) * w;
+    arr[o]     = base[o]     + up.x * du + side.x * ds;
+    arr[o + 1] = base[o + 1] + up.y * du + side.y * ds;
+    arr[o + 2] = base[o + 2] + up.z * du + side.z * ds;
+  }
+  pos.needsUpdate = true;
+}
+
+// ---------- lip sync: text -> timed mouth shapes (visemes) ----------
+// [open, width] for each mouth shape.
+const VISEME = {
+  rest: [-0.3, 0], MBP: [-0.62, 0.15], A: [1.0, 0.3], UH: [0.55, 0.05], E: [0.4, 0.85], I: [0.3, 0.7],
+  O: [0.75, -0.45], U: [0.2, -0.6], W: [-0.05, -0.65], FV: [-0.38, 0.45], TH: [0.12, 0.35],
+  SH: [0.15, -0.35], S: [-0.2, 0.65], L: [0.35, 0.2], R: [0.15, -0.25], C: [0.12, 0.15],
+};
+const VOWELS = new Set(['A', 'UH', 'E', 'I', 'O', 'U']);
+const DIGRAPHS = [
+  ['tch', ['SH']], ['igh', ['A', 'I']], ['th', ['TH']], ['sh', ['SH']], ['ch', ['SH']], ['ph', ['FV']],
+  ['wh', ['W']], ['ck', ['C']], ['ng', ['C']], ['qu', ['C', 'W']], ['oo', ['U']], ['ee', ['E']],
+  ['ea', ['E']], ['ou', ['A', 'U']], ['ow', ['A', 'U']], ['ai', ['E', 'I']], ['ay', ['E', 'I']],
+  ['oa', ['O']], ['oi', ['O', 'I']], ['oy', ['O', 'I']], ['er', ['R']], ['ir', ['R']], ['ur', ['R']],
+];
+const LETTER = { a: 'A', e: 'E', i: 'I', o: 'O', u: 'UH', m: 'MBP', b: 'MBP', p: 'MBP', f: 'FV', v: 'FV',
+  s: 'S', z: 'S', x: 'S', j: 'SH', w: 'W', r: 'R', l: 'L', t: 'C', d: 'C', n: 'C', k: 'C', h: 'C', q: 'C', g: 'C', c: 'C' };
+const NUM = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+
+function wordToVisemes(raw) {
+  let w = raw.toLowerCase().replace(/\d/g, d => NUM[d] + ' ').replace(/[^a-z]/g, '');
+  if (w.length > 3 && /[^aeiou]e$/.test(w)) w = w.slice(0, -1);       // silent final e
+  const out = [];
+  for (let i = 0; i < w.length;) {
+    const dg = DIGRAPHS.find(([g]) => w.startsWith(g, i));
+    if (dg) { out.push(...dg[1]); i += dg[0].length; continue; }
+    const ch = w[i], next = w[i + 1];
+    if ((ch === 'c' || ch === 'g') && /[eiy]/.test(next || '')) out.push(ch === 'c' ? 'S' : 'SH');
+    else if (ch === 'y') out.push(i === 0 ? 'I' : 'E');
+    else if (LETTER[ch]) out.push(LETTER[ch]);
+    i++;
+  }
+  return out.filter((v, i) => v !== out[i - 1]);                       // double letters say once
+}
+
+// Build a timeline for a whole line. Durations are in "units"; one unit is scaled to the voice speed.
+function buildTimeline(text) {
+  const tokens = [...text.matchAll(/[A-Za-z0-9']+|[.,!?;:—-]/g)];
+  const segs = [], words = [];
+  let t = 0;
+  for (const m of tokens) {
+    const tok = m[0];
+    if (/^[.,!?;:—-]$/.test(tok)) {                                      // punctuation = pause, mouth rests
+      const len = /[,;:—-]/.test(tok) ? 2.5 : 4.5;
+      segs.push({ v: 'rest', t0: t, t1: t + len }); t += len; continue;
+    }
+    const vis = wordToVisemes(tok);
+    const start = t;
+    for (const v of vis) {
+      const len = VOWELS.has(v) ? 1.6 : v === 'MBP' ? 1.0 : 0.9;
+      segs.push({ v, t0: t, t1: t + len }); t += len;
+    }
+    words.push({ index: m.index, t0: start, t1: t });
+    segs.push({ v: 'rest', t0: t, t1: t + 0.35 }); t += 0.35;             // tiny gap between words
+  }
+  return { segs, words, total: t };
+}
+function visemeAt(tl, u) {
+  for (const s of tl.segs) if (u < s.t1) return u >= s.t0 ? s.v : 'rest';
+  return 'rest';
+}
+Object.assign(window, { VISEME, visemeAt, wordToVisemes, buildTimeline });   // handy for tweaking in devtools
+
+
+// ---------- gestures (code-driven, on the Mixamo skeleton) ----------
+// Each entry: bone -> rotation (radians, bone-local XYZ) as a function of time and talking energy.
+const FRONT_SIGN = 1;
+const bones = {};
+const gesture = { energy: 0 };
+window.bones = bones; window.gesture = gesture;
+function setupGestures(root) {
+  root.traverse(o => { if (o.isBone) { const n = o.name.replace(/^mixamorig:?/, ''); bones[n] = { bone: o, rest: o.quaternion.clone() }; } });
+}
+const _q = new THREE.Quaternion(), _e = new THREE.Euler();
+function rot(name, x, y, z) {
+  const b = bones[name]; if (!b) return;
+  b.bone.quaternion.copy(b.rest).multiply(_q.setFromEuler(_e.set(x, y, z)));
+}
+// Measured on this rig: rotating upper/forearms about -Z brings the hands forward (+Z is the front);
+// +X swings the left arm out and the right arm in.
+window.GESTURE_AXES = { armUp: ['z', -1], foreBend: ['z', -1], handFlip: ['y', 1] };
+function axisRot(name, spec, amount, extra = [0, 0, 0]) {
+  const v = [...extra]; v['xyz'.indexOf(spec[0])] += amount * spec[1]; rot(name, ...v);
+}
+function updateGestures(t, dt, talking, syllable) {
+  if (!Object.keys(bones).length) return;
+  gesture.energy += ((talking ? 1 : 0) - gesture.energy) * (1 - Math.exp(-3 * dt));
+  const e = gesture.energy, A = window.GESTURE_AXES;
+  const breathe = Math.sin(t * 1.6) * 0.02;
+  const swayL = Math.sin(t * 1.7), swayR = Math.sin(t * 1.3 + 2), beat = Math.sin(t * 3.1);
+  // Body: breathing, a gentle side-to-side groove, nods on syllables
+  rot('Spine', breathe + e * 0.03 * beat, e * 0.08 * Math.sin(t * 0.9), e * 0.04 * Math.sin(t * 1.1));
+  rot('Spine1', breathe, 0, e * 0.03 * Math.sin(t * 1.1 + 1));
+  // the bagel has no neck: nod the upper body instead (the cap is glued to it)
+  rot('Spine2', e * (0.02 + syllable * 0.04), 0, 0);
+  // Arms: hands come up and talk, alternating sides
+  const liftL = e * (0.45 + 0.35 * swayL), liftR = e * (0.55 + 0.35 * swayR);
+  axisRot('LeftArm',  A.armUp, liftL * 0.6, [e * 0.3, 0, 0]);   // slightly out, keep the mouth clear
+  axisRot('RightArm', A.armUp, liftR * 0.6, [-e * 0.3, 0, 0]);
+  axisRot('LeftForeArm',  A.foreBend, liftL * 1.1 + e * 0.15 * beat);
+  axisRot('RightForeArm', A.foreBend, liftR * 1.1 - e * 0.15 * beat);
+  axisRot('LeftHand',  A.handFlip, e * 0.5 * Math.sin(t * 2.3));
+  axisRot('RightHand', A.handFlip, e * 0.5 * Math.sin(t * 2.1 + 1));
+}
+
+
+// ---------- glue the cap to the bagel ----------
+// The cap was skinned to the head bone and the top of the bagel to the shoulders, so gestures pulled
+// them apart and opened a gap. Here the cap takes its bone weights from the bagel surface beneath it:
+// its rim copies the nearest bagel vertex exactly (no seam), blending to one shared set higher up
+// so the crown stays rigid instead of stretching.
+function glueCap(root) {
+  const cap = root.getObjectByName('tripo_part_2'), body = root.getObjectByName('tripo_part_1');
+  if (!cap || !body || cap.skeleton !== body.skeleton && cap.skeleton.bones.length !== body.skeleton.bones.length) return;
+  const toWorld = (m) => { const p = m.geometry.attributes.position, a = new Float32Array(p.count * 3), v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld); a.set([v.x, v.y, v.z], i * 3); } return a; };
+  const C = toWorld(cap), Bp = toWorld(body);
+  const bJ = body.geometry.attributes.skinIndex, bW = body.geometry.attributes.skinWeight;
+  const cJ = cap.geometry.attributes.skinIndex, cW = cap.geometry.attributes.skinWeight;
+  // map body bone indices onto the cap's skeleton (same bones, possibly different order)
+  const remap = body.skeleton.bones.map(b => cap.skeleton.bones.indexOf(b));
+  let capMinY = Infinity; for (let i = 1; i < C.length; i += 3) capMinY = Math.min(capMinY, C[i]);
+  // spatial hash of the upper bagel vertices
+  const cell = 0.02, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  for (let i = 0; i < Bp.length / 3; i++) {
+    if (Bp[i * 3 + 1] < capMinY - 0.05) continue;
+    const k = key(Bp[i * 3], Bp[i * 3 + 1], Bp[i * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(i);
+  }
+  const nearest = (x, y, z) => {
+    let best = -1, bd = Infinity;
+    for (let r = 1; r <= 6 && best < 0; r++) {
+      const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+      for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) for (let c = -r; c <= r; c++) {
+        const l = grid.get(`${cx + a},${cy + b},${cz + c}`); if (!l) continue;
+        for (const i of l) { const d = (Bp[i * 3] - x) ** 2 + (Bp[i * 3 + 1] - y) ** 2 + (Bp[i * 3 + 2] - z) ** 2; if (d < bd) { bd = d; best = i; } }
+      }
+    }
+    return [best, Math.sqrt(bd)];
+  };
+  const weightsOf = (i) => { const o = {}; for (let k = 0; k < 4; k++) { const w = bW.getComponent(i, k); if (w > 0) { const j = remap[bJ.getComponent(i, k)]; o[j] = (o[j] || 0) + w; } } return o; };
+  // nearest bagel vertex for every cap vertex, and the shared set from where they touch
+  const near = [], shared = {};
+  for (let i = 0; i < C.length / 3; i++) {
+    const [bi, d] = nearest(C[i * 3], C[i * 3 + 1], C[i * 3 + 2]);
+    near.push([bi, d]);
+    if (bi >= 0 && d < 0.015) for (const [j, w] of Object.entries(weightsOf(bi))) shared[j] = (shared[j] || 0) + w;
+  }
+  const sum = Object.values(shared).reduce((a, b) => a + b, 0) || 1;
+  for (const j in shared) shared[j] /= sum;
+  for (let i = 0; i < near.length; i++) {
+    const [bi, d] = near[i];
+    const t = bi < 0 ? 1 : THREE.MathUtils.smoothstep(d, 0.008, 0.04);   // 0 at the rim, 1 a few cm up
+    const mix = {};
+    if (bi >= 0) for (const [j, w] of Object.entries(weightsOf(bi))) mix[j] = (mix[j] || 0) + w * (1 - t);
+    for (const [j, w] of Object.entries(shared)) mix[j] = (mix[j] || 0) + w * t;
+    const top = Object.entries(mix).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const tot = top.reduce((a, [, w]) => a + w, 0) || 1;
+    cJ.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? +top[k][0] : 0));
+    cW.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? top[k][1] / tot : 0));
+  }
+  cJ.needsUpdate = cW.needsUpdate = true;
+}
+
+// ---------- re-seat the cigarette between the index and middle fingers ----------
+// Moves the cigarette mesh (in the rest pose) so it passes through the gap between the index and middle
+// fingers, crosswise to them: a short filter end on the palm side, the lit end out the back of the hand.
+// It is then skinned rigidly to the hand so it moves with the gestures.
+const CIGARETTE_LENGTH = 0.5;
+const cigEnds = { filter: new THREE.Object3D(), tip: new THREE.Object3D() };   // fraction of the model's original cigarette length
+function seatCigarette(root) {
+  const cig = root.getObjectByName('tripo_part_9');
+  const B = n => root.getObjectByName('mixamorig' + n) || root.getObjectByName('mixamorig:' + n);
+  const hand = B('RightHand'), i1 = B('RightHandIndex1'), i2 = B('RightHandIndex2'), m1 = B('RightHandMiddle1'), m2 = B('RightHandMiddle2');
+  if (!cig || !hand || !i1 || !i2 || !m1 || !m2) return;
+  const W = p => p.getWorldPosition(new THREE.Vector3());
+  const I1 = W(i1), I2 = W(i2), M1 = W(m1), M2 = W(m2), H = W(hand);
+  // Anchor: between the first finger segments, toward the second knuckle (where a cigarette is pinched).
+  const pi = I1.clone().lerp(I2, 0.7), pm = M1.clone().lerp(M2, 0.7);
+  const anchor = pi.clone().add(pm).multiplyScalar(0.5);
+  const fingers = I2.clone().sub(I1).add(M2.clone().sub(M1)).normalize();
+  const gap = pm.clone().sub(pi).normalize();
+  let dir = new THREE.Vector3().crossVectors(fingers, gap).normalize();
+  // Lit end points out the back of the hand: away from the body's centre line.
+  const hips = W(B('Hips') || root);
+  const outward = new THREE.Vector3(anchor.x - hips.x, 0, anchor.z - hips.z).normalize();
+  if (dir.dot(outward) < 0) dir.negate();
+  // A little forward and upward tilt so it reads clearly from the front.
+  dir.add(new THREE.Vector3(0, 0.15, 0.35)).normalize();
+
+  // Current cigarette axis: lit end = the end farthest from the wrist.
+  const pos = cig.geometry.attributes.position, v = new THREE.Vector3(), pts = [];
+  for (let i = 0; i < pos.count; i++) pts.push(v.fromBufferAttribute(pos, i).applyMatrix4(cig.matrixWorld).clone());
+  let a = pts[0], b = pts[0], best = 0;
+  for (const p of pts) { const d = p.distanceTo(pts[0]); if (d > best) { best = d; a = p; } }
+  best = 0; for (const p of pts) { const d = p.distanceTo(a); if (d > best) { best = d; b = p; } }
+  const [lit, filter] = a.distanceTo(H) > b.distanceTo(H) ? [a, b] : [b, a];
+  const grip = filter.clone().lerp(lit, 0.25);                 // a quarter of it sits on the palm side
+  const axis = lit.clone().sub(filter).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(axis, dir);
+  // Shorten along its length only (thickness unchanged): I + (s - 1) * axis * axisᵀ
+  const s = CIGARETTE_LENGTH, d = axis;
+  const shorten = new THREE.Matrix4().set(
+    1 + (s - 1) * d.x * d.x, (s - 1) * d.x * d.y,     (s - 1) * d.x * d.z,     0,
+    (s - 1) * d.y * d.x,     1 + (s - 1) * d.y * d.y, (s - 1) * d.y * d.z,     0,
+    (s - 1) * d.z * d.x,     (s - 1) * d.z * d.y,     1 + (s - 1) * d.z * d.z, 0,
+    0, 0, 0, 1);
+
+  // world-space move, applied in the mesh's local space
+  const move = new THREE.Matrix4().makeTranslation(anchor.x, anchor.y, anchor.z)
+    .multiply(new THREE.Matrix4().makeRotationFromQuaternion(q))
+    .multiply(shorten)
+    .multiply(new THREE.Matrix4().makeTranslation(-grip.x, -grip.y, -grip.z));
+  const M = cig.matrixWorld.clone().invert().multiply(move).multiply(cig.matrixWorld);
+  cig.geometry.applyMatrix4(M);                                 // moves positions and normals
+
+  // Skin every vertex fully to the hand bone.
+  const hi = cig.skeleton.bones.indexOf(hand);
+  const si = cig.geometry.attributes.skinIndex, sw = cig.geometry.attributes.skinWeight;
+  for (let i = 0; i < si.count; i++) { si.setXYZW(i, hi, 0, 0, 0); sw.setXYZW(i, 1, 0, 0, 0); }
+  si.needsUpdate = sw.needsUpdate = true;
+  cig.geometry.computeBoundingSphere();
+  // Markers on the filter and lit ends that move with the hand (used to aim the cigarette at the mouth).
+  const L = lit.distanceTo(filter) * CIGARETTE_LENGTH;
+  cigEnds.filter.position.copy(anchor).addScaledVector(dir, -0.25 * L);
+  cigEnds.tip.position.copy(anchor).addScaledVector(dir, 0.75 * L);
+  scene.add(cigEnds.filter, cigEnds.tip); hand.attach(cigEnds.filter); hand.attach(cigEnds.tip);
+}
+
+// ---------- cigarette smoke ----------
+// Soft particles leave the cigarette tip, rise, curl, spread and fade. They live in world space, so the
+// smoke trails behind when the hand moves. The tip follows the hand bone.
+const smoke = { emitter: new THREE.Object3D(), max: 220, n: 0, acc: 0, ready: false };
+window.smoke = smoke;
+function softTexture(draw) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function setupSmoke(root) {
+  const cig = root.getObjectByName('tripo_part_9'), wisp = root.getObjectByName('tripo_part_10');
+  if (!cig) return;
+  // The model has a static smoke squiggle (part 10); hide it, real smoke replaces it.
+  if (wisp) wisp.visible = false;
+  // The lit end is the end of the cigarette farthest from the hand holding it.
+  const v = new THREE.Vector3(), cpos = cig.geometry.attributes.position;
+  const hand = new THREE.Vector3();
+  (root.getObjectByName('mixamorigRightHand') || root.getObjectByName('mixamorig:RightHand'))?.getWorldPosition(hand);
+  let far = null, tipIdx = 0, best = -1;
+  for (let i = 0; i < cpos.count; i++) {
+    v.fromBufferAttribute(cpos, i).applyMatrix4(cig.matrixWorld);
+    const d = v.distanceToSquared(hand);
+    if (d > best) { best = d; far = v.clone(); tipIdx = i; }
+  }
+  // centre of the end cap: average the vertices close to the farthest point
+  const tip = new THREE.Vector3(); let cnt = 0;
+  for (let i = 0; i < cpos.count; i++) {
+    v.fromBufferAttribute(cpos, i).applyMatrix4(cig.matrixWorld);
+    if (v.distanceTo(far) < 0.008) { tip.add(v); cnt++; }
+  }
+  tip.divideScalar(cnt);
+  // Attach to the bone that moves that end of the cigarette most.
+  const si = cig.geometry.attributes.skinIndex, sw = cig.geometry.attributes.skinWeight;
+  let bi = 0; for (let k = 1; k < 4; k++) if (sw.getComponent(tipIdx, k) > sw.getComponent(tipIdx, bi)) bi = k;
+  const bone = cig.skeleton.bones[si.getComponent(tipIdx, bi)];
+  smoke.emitter.position.copy(tip);
+  scene.add(smoke.emitter); bone.attach(smoke.emitter);
+
+  // Particles
+  smoke.max = 480; const N = smoke.max, g = new THREE.BufferGeometry();
+  smoke.pos = new Float32Array(N * 3); smoke.vel = new Float32Array(N * 3);
+  smoke.age = new Float32Array(N).fill(1e9); smoke.life = new Float32Array(N).fill(1);
+  smoke.grow = new Float32Array(N).fill(1); smoke.seed = new Float32Array(N); smoke.size = new Float32Array(N); smoke.alpha = new Float32Array(N); smoke.angle = new Float32Array(N);
+  g.setAttribute('position', new THREE.BufferAttribute(smoke.pos, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(smoke.size, 1));
+  g.setAttribute('aAlpha', new THREE.BufferAttribute(smoke.alpha, 1));
+  g.setAttribute('aAngle', new THREE.BufferAttribute(smoke.angle, 1));
+  const tex = softTexture(ctx => {
+    // a lumpy, soft puff: several overlapping blurred blobs
+    for (let i = 0; i < 9; i++) {
+      const x = 64 + (Math.random() - 0.5) * 40, y = 64 + (Math.random() - 0.5) * 40, r = 22 + Math.random() * 22;
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = gr; ctx.fillRect(0, 0, 128, 128);
+    }
+  });
+  smoke.material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uTex: { value: tex }, uScale: { value: 1 }, uColor: { value: new THREE.Color(0x989ba2) } },
+    vertexShader: `
+      attribute float aSize; attribute float aAlpha; attribute float aAngle;
+      uniform float uScale; varying float vAlpha; varying float vAngle;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = aSize * uScale / -mv.z;
+        vAlpha = aAlpha; vAngle = aAngle;
+      }`,
+    fragmentShader: `
+      uniform sampler2D uTex; uniform vec3 uColor; varying float vAlpha; varying float vAngle;
+      void main() {
+        vec2 p = gl_PointCoord - 0.5; float c = cos(vAngle), s = sin(vAngle);
+        p = mat2(c, -s, s, c) * p + 0.5;
+        float a = texture2D(uTex, p).a * vAlpha;
+        if (a < 0.003) discard;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+  smoke.points = new THREE.Points(g, smoke.material);
+  smoke.points.frustumCulled = false; smoke.points.renderOrder = 2;
+  scene.add(smoke.points);
+
+  // A faint glow on the lit end that breathes.
+  smoke.ember = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: softTexture(ctx => {
+      const gr = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+      gr.addColorStop(0, 'rgba(255,190,90,1)'); gr.addColorStop(0.3, 'rgba(255,80,30,0.6)'); gr.addColorStop(1, 'rgba(255,40,0,0)');
+      ctx.fillStyle = gr; ctx.fillRect(0, 0, 128, 128);
+    }), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  smoke.ember.scale.setScalar(0.03);
+  scene.add(smoke.ember);
+  smoke.ready = true;
+}
+const _tip = new THREE.Vector3(), _mf = new THREE.Vector3(), _mb = new THREE.Vector3();
+const mouthMarks = { front: new THREE.Object3D(), back: new THREE.Object3D() };
+function updateSmoke(dt, t) {
+  if (!smoke.ready) return;
+  smoke.material.uniforms.uScale.value = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  smoke.emitter.getWorldPosition(_tip);
+  // smoke.boost (0..1) is a drag on the cigarette: the ember flares and the stream thickens.
+  const glow = 0.75 + 0.25 * Math.sin(t * 2.2) * Math.sin(t * 0.7 + 1) + (smoke.boost || 0) * 1.2;
+  smoke.ember.position.copy(_tip); smoke.ember.material.opacity = Math.min(1, 0.55 * glow); smoke.ember.scale.setScalar(0.022 + 0.01 * glow);
+  // Emit: a steady thin stream, thicker when the ember glows.
+  smoke.acc += dt * (26 + 10 * glow);
+  const { pos, vel, age, life, seed, size, alpha, angle, grow } = smoke;
+  // Exhale: a puff pushed forward out of the mouth that slows, billows and drifts up.
+  if (smoke.puff > 0 && mouth.frontWorld && bones.Spine2) {
+    smoke.puffAcc = (smoke.puffAcc || 0) + dt * 80 * smoke.puff;
+    mouthMarks.front.getWorldPosition(_mf); mouthMarks.back.getWorldPosition(_mb);
+    const fwd = _mf.clone().sub(_mb).normalize();
+    while (smoke.puffAcc >= 1) {
+      smoke.puffAcc -= 1;
+      const i = smoke.n++ % smoke.max, r = mouth.r0 * 0.5;
+      pos[i * 3] = _mf.x + (Math.random() - 0.5) * r; pos[i * 3 + 1] = _mf.y + (Math.random() - 0.5) * r; pos[i * 3 + 2] = _mf.z + (Math.random() - 0.5) * r;
+      const sp = 0.16 + Math.random() * 0.08;
+      vel[i * 3] = fwd.x * sp + (Math.random() - 0.5) * 0.03; vel[i * 3 + 1] = fwd.y * sp + 0.02 + Math.random() * 0.02; vel[i * 3 + 2] = fwd.z * sp + (Math.random() - 0.5) * 0.03;
+      age[i] = 0; life[i] = 2.2 + Math.random() * 1.2; seed[i] = Math.random() * 100; angle[i] = Math.random() * 6.28; grow[i] = 1.9;
+    }
+  }
+  // when the hand moves fast, emit along the path the tip travelled so the stream stays continuous
+  const prev = smoke.lastTip || _tip.clone(), moved = prev.distanceTo(_tip);
+  smoke.acc += moved * 220;
+  const total = Math.floor(smoke.acc); let e = 0;
+  while (smoke.acc >= 1) {
+    smoke.acc -= 1;
+    const i = smoke.n++ % smoke.max, f = total > 1 ? (++e) / total : 1;
+    const ox = prev.x + (_tip.x - prev.x) * f, oy = prev.y + (_tip.y - prev.y) * f, oz = prev.z + (_tip.z - prev.z) * f;
+    pos[i * 3] = ox + (Math.random() - 0.5) * 0.004; pos[i * 3 + 1] = oy + 0.004; pos[i * 3 + 2] = oz + (Math.random() - 0.5) * 0.004;
+    vel[i * 3] = (Math.random() - 0.5) * 0.004; vel[i * 3 + 1] = 0.045 + Math.random() * 0.01; vel[i * 3 + 2] = (Math.random() - 0.5) * 0.004;
+    age[i] = 0; life[i] = 2.6 + Math.random() * 1.4; seed[i] = Math.random() * 100; angle[i] = Math.random() * 6.28; grow[i] = 1;
+  }
+  smoke.lastTip = (smoke.lastTip || new THREE.Vector3()).copy(_tip);
+  for (let i = 0; i < smoke.max; i++) {
+    const a = age[i] += dt;
+    if (a >= life[i]) { alpha[i] = 0; continue; }
+    const k = a / life[i], sd = seed[i];
+    // buoyancy, drag, a light breeze, and swirling curls that grow as the smoke rises
+    vel[i * 3 + 1] = Math.min(vel[i * 3 + 1] + dt * 0.03, 0.11);
+    // starts as a thin straight stream, then breaks into curls
+    const curl = 0.07 * Math.max(0, k - 0.12);
+    vel[i * 3]     += (Math.sin(t * 1.3 + sd + pos[i * 3 + 1] * 18) * curl + 0.006) * dt * 3;
+    vel[i * 3 + 2] += Math.cos(t * 1.1 + sd * 1.7 + pos[i * 3 + 1] * 15) * curl * dt * 3;
+    const drag = grow[i] > 1 ? 2.2 : 0.8;   // puffs shoot out then stall
+    vel[i * 3] *= 1 - dt * drag; vel[i * 3 + 2] *= 1 - dt * drag;
+    pos[i * 3] += vel[i * 3] * dt; pos[i * 3 + 1] += vel[i * 3 + 1] * dt; pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
+    size[i] = grow[i] > 1 ? 0.025 + 0.12 * Math.pow(k, 0.7) : 0.005 + 0.07 * Math.pow(k, 1.1);   // puffs start as a cloud
+    alpha[i] = Math.min(1, a / 0.15) * Math.pow(1 - k, grow[i] > 1 ? 1.0 : 1.3) * (grow[i] > 1 ? 0.75 : 0.42);
+    angle[i] += dt * (Math.sin(sd) * 0.6);
+  }
+  const g = smoke.points.geometry.attributes;
+  g.position.needsUpdate = g.aSize.needsUpdate = g.aAlpha.needsUpdate = g.aAngle.needsUpdate = true;
+}
+
+// ---------- smoking: every 5–7 s (when not talking) ----------
+// Lift the cigarette to the mouth, take a drag (ember flares, lips close round it), lower it,
+// then exhale a puff out of the hole. The lifted arm pose is solved once from the rest pose so the
+// filter end lands on the mouth.
+const SMOKE_EVERY = [5, 7];
+const DRAG_MOUTH = [-0.85, -1.0];   // [open, width] while taking a drag: more negative = smaller hole
+const smoking = { state: 'wait', t: 0, wait: 3, w: 0, pose: null };
+window.smoking = smoking;
+function setupSmoking(root) {
+  if (!mouth.frontWorld || !cigEnds.filter.parent || !bones.RightArm) return;
+  // markers on the upper body so the exhale follows any lean/turn
+  mouthMarks.front.position.copy(mouth.frontWorld);
+  mouthMarks.back.position.copy(mouth.centerWorld);
+  scene.add(mouthMarks.front, mouthMarks.back);
+  bones.Spine2.bone.attach(mouthMarks.front); bones.Spine2.bone.attach(mouthMarks.back);
+
+  const front = window.hole.axis.clone().multiplyScalar(FRONT_SIGN).normalize();
+  const target = mouth.frontWorld.clone().addScaledVector(front, 0.008);
+  const hips = bones.Hips.bone.getWorldPosition(new THREE.Vector3());
+  const names = ['RightArm', 'RightForeArm', 'RightHand'];
+  const B = names.map(n => bones[n]);
+  const fore = bones.RightForeArm.bone, f = new THREE.Vector3(), tp = new THREE.Vector3(), el = new THREE.Vector3();
+  const sh = new THREE.Vector3(), hd = new THREE.Vector3();
+  // the bagel's bounds, slightly inflated
+  const bb = new THREE.Box3().setFromObject(mouth.mesh), bc = bb.getCenter(new THREE.Vector3());
+  const br = bb.getSize(new THREE.Vector3()).multiplyScalar(0.5 * 1.0);
+  const set = (p) => {
+    B[0].bone.quaternion.copy(B[0].rest).multiply(_q.setFromEuler(_e.set(p[0], p[1], p[2])));
+    B[1].bone.quaternion.copy(B[1].rest).multiply(_q.setFromEuler(_e.set(p[3], p[4], p[5])));
+    B[2].bone.quaternion.copy(B[2].rest).multiply(_q.setFromEuler(_e.set(p[6], p[7], p[8])));
+  };
+  const cost = (p) => {
+    set(p);
+    cigEnds.filter.updateWorldMatrix(true, false); cigEnds.tip.updateWorldMatrix(true, false);
+    f.setFromMatrixPosition(cigEnds.filter.matrixWorld); tp.setFromMatrixPosition(cigEnds.tip.matrixWorld);
+    fore.getWorldPosition(el);
+    const d = tp.clone().sub(f).normalize();
+    let c = f.distanceToSquared(target);
+    c += 0.0006 * Math.max(0, 0.45 - d.dot(front)) ** 2;          // cigarette points away from the face
+    // level, or drooping slightly — never tilted up (between about -15° and 0°)
+    c += 0.004 * Math.max(0, d.y - 0.0) ** 2 + 0.002 * Math.max(0, -0.26 - d.y) ** 2;
+    // keep the upper arm, elbow and most of the forearm outside the bagel (an ellipsoid around it)
+    B[0].bone.getWorldPosition(sh); B[2].bone.getWorldPosition(hd);
+    for (const q of [sh.clone().lerp(el, 0.5), el, el.clone().lerp(hd, 0.3)]) {
+      const r = Math.hypot((q.x - bc.x) / br.x, (q.y - bc.y) / br.y, (q.z - bc.z) / br.z);
+      c += 0.05 * Math.max(0, 1 - r) ** 2;
+    }
+    c += 0.000002 * p.reduce((a, x) => a + x * x, 0);              // prefer smaller rotations
+    return c;
+  };
+  let best = null, bestC = Infinity;
+  const seeds = [[0, 0, -1.2, 0, 0, -1.8, 1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, -1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, -1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 0], [0.4, 0, -1.0, 0, 0, -2.2, 0, 0.5, 0], [-0.3, 0.3, -1.4, 0, 0, -1.6, 0, -0.5, 0], [0.2, -0.4, -0.8, 0, 0.3, -2.0, 0.3, 0, 0.3]];
+  for (const seed of seeds) {
+    const p = seed.slice(); let c = cost(p), step = 0.4;
+    while (step > 0.004) {
+      let improved = false;
+      for (let k = 0; k < p.length; k++) for (const sgn of [1, -1]) {
+        p[k] += sgn * step; const c2 = cost(p);
+        if (c2 < c) { c = c2; improved = true; } else p[k] -= sgn * step;
+      }
+      if (!improved) step *= 0.5;
+    }
+    if (c < bestC) { bestC = c; best = p.slice(); }
+  }
+  set(best);
+  smoking.pose = B.map(b => b.bone.quaternion.clone());
+  cost(best); smoking.error = f.distanceTo(target);
+  smoking.tiltDeg = THREE.MathUtils.radToDeg(Math.asin(tp.clone().sub(f).normalize().y));
+  for (const b of B) b.bone.quaternion.copy(b.rest);
+  console.log('smoking pose: filter-to-mouth', (smoking.error * 100).toFixed(1), 'cm, tilt', smoking.tiltDeg.toFixed(0), '°');
+}
+const ease = (x) => x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2;
+// phases (seconds): lift, drag, lower, exhale
+const PH = { lift: 0.9, drag: 1.1, lower: 0.8, exhale: 1.8 };
+function updateSmoking(dt, talking) {
+  if (!smoking.pose) return null;
+  const S = smoking;
+  S.t += dt;
+  if (talking && S.state !== 'wait') { S.state = 'abort'; }
+  switch (S.state) {
+    case 'wait':
+      S.w = Math.max(0, S.w - dt * 2);
+      if (!talking && S.t > S.wait) { S.state = 'lift'; S.t = 0; }
+      break;
+    case 'lift': S.w = ease(Math.min(1, S.t / PH.lift)); if (S.t >= PH.lift) { S.state = 'drag'; S.t = 0; } break;
+    case 'drag': S.w = 1; if (S.t >= PH.drag) { S.state = 'lower'; S.t = 0; } break;
+    case 'lower': S.w = 1 - ease(Math.min(1, S.t / PH.lower)); if (S.t >= PH.lower) { S.state = 'exhale'; S.t = 0; } break;
+    case 'exhale': S.w = 0; if (S.t >= PH.exhale) { S.state = 'wait'; S.t = 0; S.wait = SMOKE_EVERY[0] + Math.random() * (SMOKE_EVERY[1] - SMOKE_EVERY[0]); } break;
+    case 'abort': S.w = Math.max(0, S.w - dt * 3); smoke.puff = 0; if (S.w === 0) { S.state = 'wait'; S.t = 0; S.wait = SMOKE_EVERY[0] + Math.random() * 2; } break;
+  }
+  // blend the arm toward the solved pose
+  if (S.w > 0) ['RightArm', 'RightForeArm', 'RightHand'].forEach((n, i) => bones[n].bone.quaternion.slerp(S.pose[i], S.w));
+  // ember flares and the stream thickens during the drag
+  smoke.boost = S.state === 'drag' ? Math.sin(Math.min(1, S.t / PH.drag) * Math.PI) : 0;
+  // exhale: a puff pushed out of the mouth, strongest at the start
+  smoke.puff = S.state === 'exhale' ? Math.max(0, 1 - S.t / (PH.exhale * 0.6)) : 0;
+  // mouth shapes: lips round the filter while dragging, a soft "oh" when blowing out
+  // tight pucker round the filter while dragging (about half the resting hole size)
+  if (S.state === 'drag' || (S.state === 'lift' && S.w > 0.8)) return DRAG_MOUTH;
+  if (S.state === 'exhale') return S.t < PH.exhale * 0.65 ? [0.3, -0.45] : null;
+  return null;
+}
+
+// ---------- follow the cursor ----------
+// The upper body (three spine bones) turns a little toward the pointer: left/right and up/down.
+// The hips and legs don't move, so the feet stay planted. Rotations are done in world space,
+// so they don't depend on how each bone's local axes happen to point.
+const LOOK = { maxYaw: 0.35, maxPitch: 0.18, share: { Spine: 0.4, Spine1: 0.3, Spine2: 0.3 } };
+const look = { x: 0, y: 0, tx: 0, ty: 0, active: false };
+window.look = look;
+addEventListener('pointermove', (e) => { look.px = e.clientX; look.py = e.clientY; look.active = true; });
+document.addEventListener('pointerleave', () => { look.active = false; });
+addEventListener('blur', () => { look.active = false; });
+const _chest = new THREE.Vector3(), _pq = new THREE.Quaternion(), _wq = new THREE.Quaternion(), _lq = new THREE.Quaternion();
+const _yawQ = new THREE.Quaternion(), _pitchQ = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0);
+function updateLook(dt) {
+  if (!bones.Spine2 || !window.hole) return;
+  // Pointer position relative to the chest on screen, roughly -1..1.
+  if (look.active && look.px != null) {
+    bones.Spine2.bone.getWorldPosition(_chest).project(camera);
+    const cx = (_chest.x + 1) / 2 * innerWidth, cy = (1 - _chest.y) / 2 * innerHeight;
+    look.tx = THREE.MathUtils.clamp((look.px - cx) / (innerWidth * 0.45), -1, 1);
+    look.ty = THREE.MathUtils.clamp((cy - look.py) / (innerHeight * 0.45), -1, 1);
+  } else { look.tx = 0; look.ty = 0; }
+  // Ease toward it, so it feels like it's paying attention rather than snapping.
+  const k = 1 - Math.exp(-4 * dt);
+  look.x += (look.tx - look.x) * k; look.y += (look.ty - look.y) * k;
+  const front = window.hole.axis.clone().multiplyScalar(FRONT_SIGN).setY(0).normalize();
+  const right = new THREE.Vector3().crossVectors(_up, front).normalize();    // tilt axis
+  // Screen-right is the camera's right; turn toward it whichever way the camera is orbited.
+  const camRight = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  // turning by +angle about up swings the front toward up×front (= `right`)
+  const sign = camRight.dot(right) >= 0 ? 1 : -1;
+  for (const [name, part] of Object.entries(LOOK.share)) {
+    const b = bones[name]; if (!b) continue;
+    _yawQ.setFromAxisAngle(_up, sign * look.x * LOOK.maxYaw * part);
+    _pitchQ.setFromAxisAngle(right, -look.y * LOOK.maxPitch * part);
+    _wq.multiplyQuaternions(_yawQ, _pitchQ);
+    // world-space delta -> parent space, applied on top of the gesture pose
+    b.bone.parent.updateWorldMatrix(true, false);
+    b.bone.parent.getWorldQuaternion(_pq);
+    _lq.copy(_pq).invert().multiply(_wq).multiply(_pq);
+    b.bone.quaternion.premultiply(_lq);
+  }
+}
+
+// ---------- load ----------
+let mixer, action;
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+// The model file sits beside this page (local server, GitHub Pages). On claude.ai it's an uploaded asset instead.
+const MODEL_URLS = ['bagel-boy-v3.2.glb', '/_blob/63630a91d4dc59734153fe71558d1af6'];
+const onModel = (gltf) => {
+  const root = gltf.scene;
+  scene.add(root);
+  let mesh;
+  root.traverse(o => { if (o.isMesh) { o.castShadow = true; if (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count) mesh = o; } });
+  root.updateMatrixWorld(true);
+  setupMouth(root, mesh);
+
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+  // Face the camera at the front of the body (the side the hole axis points to).
+  const front = (window.hole?.axis.clone() ?? new THREE.Vector3(0, 0, 1)).multiplyScalar(FRONT_SIGN);
+  const width = Math.abs(front.x) > 0.5 ? size.z : size.x;
+  const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const dist = Math.max(size.y * 1.35 / (2 * tanH), width * 1.6 / (2 * tanH * camera.aspect));
+  controls.target.set(mid.x, mid.y - size.y * 0.08, mid.z);
+  camera.position.copy(mid).addScaledVector(front, dist); camera.position.y = mid.y + size.y * 0.05;
+  sun.position.copy(mid).addScaledVector(front, 3).add(new THREE.Vector3(2, 4, 0));
+
+  mixer = new THREE.AnimationMixer(root);
+  if (gltf.animations[0]) { action = mixer.clipAction(gltf.animations[0]); action.play(); }
+  setupGestures(root);
+  glueCap(root);
+  seatCigarette(root);
+  setupSmoke(root);
+  setupSmoking(root);
+  document.getElementById('loading').remove();
+};
+(function loadModel(i) {
+  loader.load(MODEL_URLS[i], onModel, undefined, (e) => {
+    if (i + 1 < MODEL_URLS.length) return loadModel(i + 1);
+    document.getElementById('loading').textContent = 'Could not load the model.'; console.error(e);
+  });
+})(0);
+
+// ---------- talking drivers ----------
+let audioCtx, analyser, buf, source, micStream;
+let speaking = false, speechKick = 0, sayId = 0;
+const lvl = document.getElementById('lvl');
+const bubble = document.getElementById('bubble');
+
+function ensureAudio() {
+  audioCtx ??= new AudioContext();
+  if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024; buf = new Float32Array(analyser.fftSize); }
+  return audioCtx;
+}
+function stopSources() {
+  if (source) { try { source.stop?.(); } catch {} source.disconnect(); source = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  document.getElementById('mic').classList.remove('active');
+  document.getElementById('mic').textContent = 'Use mic';
+}
+// Mic / audio file: loudness opens the mouth; where the sound's energy sits picks the shape
+// (low, dark sounds like "oo"/"oh" round it; bright "ee" sounds stretch it; hiss like "s" makes a slit).
+let fbuf;
+function audioShape() {
+  if (!analyser || !source) return null;
+  const loud = audioLevel();
+  fbuf ??= new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(fbuf);
+  const hz = audioCtx.sampleRate / analyser.fftSize;
+  let low = 0, mid = 0, high = 0, cw = 0, cs = 0;
+  for (let i = 1; i < fbuf.length; i++) {
+    const f = i * hz, p = Math.pow(10, fbuf[i] / 10);
+    if (f < 150) continue;
+    if (f < 900) low += p; else if (f < 2500) mid += p; else if (f > 4000 && f < 9000) high += p;
+    if (f < 3500) { cw += p; cs += p * f; }
+  }
+  const centroid = cw ? cs / cw : 1000, total = low + mid + high + 1e-12;
+  if (loud > 0.04 && high / total > 0.45) return { open: -0.2, width: 0.65, loud };   // "sss"
+  const width = THREE.MathUtils.clamp(THREE.MathUtils.mapLinear(centroid, 700, 1900, -0.55, 0.8), -0.6, 0.85);
+  return { open: -0.45 + loud * 1.45, width: width * Math.min(1, loud * 3), loud };
+}
+function audioLevel() {
+  if (!analyser || !source) return 0;
+  analyser.getFloatTimeDomainData(buf);
+  let sum = 0; for (const x of buf) sum += x * x;
+  const rms = Math.sqrt(sum / buf.length);
+  return THREE.MathUtils.clamp((rms - 0.01) * 9, 0, 1);
+}
+
+// Type a line: browser text-to-speech. The browser won't let us analyse its audio, so the mouth plays
+// a viseme timeline built from the text, re-synced to the voice every time it starts a new word.
+const lip = { tl: null, u: 0, speed: 1, unit: 0.072, word: -1, synced: false, lastBoundary: 0 };
+window.lip = lip;
+function browserSay(text) {
+  stopSources(); speechSynthesis.cancel();
+  bubble.textContent = text; bubble.classList.add('on');
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.0; u.pitch = 0.8;
+  const voices = speechSynthesis.getVoices();
+  u.voice = voices.find(v => /en.(US|GB)/i.test(v.lang) && /male|daniel|fred|alex|aaron|guy/i.test(v.name)) || voices.find(v => /^en/i.test(v.lang)) || null;
+  Object.assign(lip, { tl: buildTimeline(text), u: 0, speed: 1, word: -1, synced: false, playing: false });
+  const est = lip.tl.total * lip.unit;
+  const started = performance.now(), id = ++sayId;
+  const stop = () => { if (id !== sayId) return; speaking = false; lip.tl = null; bubble.classList.remove('on'); };
+  // No voice available: the browser "finishes" instantly, so just play the timeline at the estimated pace.
+  const end = () => {
+    const left = est * 1000 - (performance.now() - started);
+    if (performance.now() - started < 400 && left > 0) { lip.playing = true; setTimeout(stop, left + 150); } else stop();
+  };
+  setTimeout(stop, est * 1000 + 6000);
+  u.onstart = () => { lip.playing = true; lip.u = 0; };
+  u.onboundary = (ev) => {
+    if (ev.name && ev.name !== 'word') return;
+    const words = lip.tl?.words; if (!words) return;
+    let i = words.findIndex(w => w.index >= ev.charIndex);
+    if (i < 0) i = words.length - 1;
+    const now = performance.now();
+    // Learn how fast this voice really is, from the gap between word starts.
+    if (lip.synced && i > lip.word && lip.word >= 0) {
+      const real = (now - lip.lastBoundary) / 1000, planned = (words[i].t0 - words[lip.word].t0) * lip.unit;
+      if (real > 0.05) lip.speed += ((planned / real) - lip.speed) * 0.5;
+    }
+    lip.word = i; lip.lastBoundary = now; lip.synced = true; lip.playing = true;
+    lip.u = words[i].t0;
+  };
+  u.onend = end; u.onerror = end;
+  speaking = true;
+  speechSynthesis.speak(u);
+}
+
+// "Say it": Roger's voice via the local server (tools/server.mjs keeps the ElevenLabs key off the page).
+// If that isn't available (page opened some other way, no key, out of credits), fall back to the browser voice.
+document.getElementById('say').onclick = async () => {
+  const text = document.getElementById('line').value.trim();
+  if (!text) return;
+  const btn = document.getElementById('say');
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const res = await fetch('api/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.audio_base64) throw new Error(out.error || 'HTTP ' + res.status);
+    const bytes = Uint8Array.from(atob(out.audio_base64), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
+    await playAudioURL(url, { timing: out, text });
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    voice.lastSay = 'roger';
+  } catch (err) {
+    console.warn('Roger unavailable, using the browser voice:', err.message);
+    voice.lastSay = 'browser: ' + err.message;
+    browserSay(text);
+  } finally { btn.disabled = false; btn.textContent = 'Say it'; }
+};
+document.getElementById('line').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('say').click(); });
+
+document.getElementById('mic').onclick = async (e) => {
+  if (micStream) { stopSources(); return; }
+  stopSources(); speechSynthesis.cancel(); speaking = false;
+  try {
+    ensureAudio(); await audioCtx.resume();
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    source = audioCtx.createMediaStreamSource(micStream);
+    source.connect(analyser);
+    e.target.classList.add('active'); e.target.textContent = 'Stop mic';
+  } catch (err) { alert('Microphone not available: ' + err.message); }
+};
+
+document.getElementById('file').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  stopSources(); speechSynthesis.cancel(); speaking = false;
+  ensureAudio(); await audioCtx.resume();
+  const audio = await audioCtx.decodeAudioData(await f.arrayBuffer());
+  source = audioCtx.createBufferSource(); source.buffer = audio;
+  source.connect(analyser); analyser.connect(audioCtx.destination);
+  source.onended = () => { source = null; };
+  source.start();
+  e.target.value = '';
+};
+
+// ---------- custom voice (ElevenLabs lines with exact timing) ----------
+// Lines made by tools/voice.mjs live in voice/lines/: <id>.mp3 plus <id>.json holding the start/end time
+// of every character. The mouth plays the visemes for each letter at the moment the voice says it.
+function alignmentToTimeline(chars, start, end) {
+  const segs = [];
+  const str = chars.join('').toLowerCase();
+  const isL = (c) => c >= 'a' && c <= 'z';
+  const push = (v, a, b) => { const last = segs[segs.length - 1]; if (last && last.v === v && a - last.t1 < 0.02) last.t1 = b; else segs.push({ v, t0: a, t1: b }); };
+  for (let i = 0; i < str.length;) {
+    const ch = str[i];
+    if (!isL(ch)) {                                            // spaces/punctuation: mouth rests if there's a real pause
+      if (end[i] - start[i] > 0.12) push('rest', start[i], end[i]);
+      i++; continue;
+    }
+    // silent final e ("come", "bake")
+    const wordEnd = !isL(str[i + 1] || ' ');
+    if (ch === 'e' && wordEnd && i >= 3 && isL(str[i - 3]) && !/[aeiou]/.test(str[i - 1])) {
+      const last = segs[segs.length - 1]; if (last) last.t1 = end[i]; i++; continue;
+    }
+    const dg = DIGRAPHS.find(([g]) => str.startsWith(g, i) && [...g].every((_, k) => isL(str[i + k])));
+    let vis, len = 1;
+    if (dg) { vis = dg[1]; len = dg[0].length; }
+    else if ((ch === 'c' || ch === 'g') && /[eiy]/.test(str[i + 1] || '')) vis = [ch === 'c' ? 'S' : 'SH'];
+    else if (ch === 'y') vis = [isL(str[i - 1] || ' ') ? 'E' : 'I'];
+    else vis = LETTER[ch] ? [LETTER[ch]] : ['C'];
+    const a = start[i], b = end[i + len - 1] ?? end[i], step = (b - a) / vis.length;
+    vis.forEach((v, k) => push(v, a + k * step, a + (k + 1) * step));
+    i += len;
+  }
+  return { segs, total: end[end.length - 1] || 0 };
+}
+window.alignmentToTimeline = alignmentToTimeline;
+
+const voice = { tl: null, t0: 0, id: 0 };
+window.voice = voice;
+async function playAudioURL(url, { timing, text } = {}) {
+  stopSources(); speechSynthesis.cancel(); speaking = false; lip.tl = null;
+  ensureAudio(); await audioCtx.resume();
+  const id = ++voice.id;
+  const buf = await audioCtx.decodeAudioData(await (await fetch(url)).arrayBuffer());
+  if (id !== voice.id) return;                                   // a newer click won
+  source = audioCtx.createBufferSource(); source.buffer = buf;
+  source.connect(analyser); analyser.connect(audioCtx.destination);
+  voice.tl = timing ? alignmentToTimeline(timing.characters, timing.start, timing.end) : null;
+  if (text) { bubble.textContent = text; bubble.classList.add('on'); }
+  const me = source;
+  source.onended = () => { if (source === me) source = null; if (id === voice.id) { voice.tl = null; bubble.classList.remove('on'); } };
+  voice.ctx = audioCtx;
+  voice.t0 = audioCtx.currentTime + 0.02;
+  source.start(voice.t0);
+}
+// Built-in copy of voice/lines/index.json, so the line picker shows even if that file can't be fetched.
+const BUILTIN_LINES = {"voices": [{"key": "roger", "name": "Roger"}], "lines": [{"id": "greeting", "text": "Yo! Fresh bagels, every morning. Come through."}, {"id": "recommend", "text": "You want my advice? Get the everything with a schmear. Trust me."}, {"id": "boiled", "text": "Boiled, then baked. That's how you know it's the real deal."}, {"id": "early", "text": "Early bird gets the warm ones, you know what I'm sayin'?"}, {"id": "thanks", "text": "Appreciate you. See you tomorrow, alright?"}]};
+const sel = document.getElementById('voiceLine'), vsel = document.getElementById('voicePick');
+const lineBtn = document.getElementById('lineBtn'), lineList = document.getElementById('lineList');
+function setupLinePicker(idx) {
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const voices = idx.voices?.length ? idx.voices : [{ key: '', name: 'Voice' }];
+  vsel.innerHTML = voices.map(v => `<option value="${esc(v.key)}">${esc(v.name)}${v.note ? ' · ' + esc(v.note) : ''}</option>`).join('');
+  vsel.hidden = voices.length < 2;                          // one voice: no need to choose
+  let saved = null; try { saved = localStorage.getItem('bagelVoice'); } catch {}   // blocked in some embeds
+  if (voices.some(v => v.key === saved)) vsel.value = saved;
+  vsel.onchange = () => { try { localStorage.setItem('bagelVoice', vsel.value); } catch {} play(); };
+  sel.innerHTML = idx.lines.map(l => `<option value="${esc(l.id)}">${esc(l.text)}</option>`).join('');
+  lineList.innerHTML = idx.lines.map(l => `<li role="option" data-id="${esc(l.id)}">${esc(l.text)}</li>`).join('');
+  choose(idx.lines[0].id);
+}
+function choose(id) {
+  sel.value = id;
+  document.getElementById('lineLabel').textContent = sel.selectedOptions[0]?.textContent || '';
+  for (const li of lineList.children) li.setAttribute('aria-selected', li.dataset.id === id);
+}
+function openList(on) {
+  lineList.hidden = !on; lineBtn.setAttribute('aria-expanded', on);
+  if (on) [...lineList.children].forEach(li => li.classList.toggle('cur', li.dataset.id === sel.value));
+}
+lineBtn.onclick = (e) => { e.stopPropagation(); openList(lineList.hidden); };
+lineList.onclick = (e) => { const li = e.target.closest('li'); if (!li) return; choose(li.dataset.id); openList(false); play(); };
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.pick')) openList(false); });
+lineBtn.onkeydown = (e) => {
+  const ids = [...lineList.children].map(li => li.dataset.id), i = ids.indexOf(sel.value);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); choose(ids[(i + (e.key === 'ArrowDown' ? 1 : ids.length - 1)) % ids.length]); if (!lineList.hidden) openList(true); }
+  else if (e.key === 'Escape') openList(false);
+};
+async function play() {
+  const base = 'voice/lines/' + (vsel.value ? vsel.value + '/' : '') + sel.value;
+  try {
+    const timing = await (await fetch(base + '.json')).json();
+    await playAudioURL(base + '.mp3', { timing, text: timing.text });
+  } catch (err) { console.warn('Could not play line:', err); bubble.textContent = 'Couldn\'t load that line.'; bubble.classList.add('on'); setTimeout(() => bubble.classList.remove('on'), 2500); }
+}
+document.getElementById('playLine').onclick = play;
+async function loadVoiceFiles() {
+  setupLinePicker(BUILTIN_LINES);
+  try {
+    const idx = await (await fetch('voice/lines/index.json', { cache: 'no-store' })).json();
+    if (idx.lines?.length) { const cur = sel.value; setupLinePicker(idx); if (idx.lines.some(l => l.id === cur)) choose(cur); }
+  } catch {}
+  // Voice previews (before one is chosen): play them to compare; mouth follows the sound.
+  try {
+    const hasVoice = (await fetch('voice/voice.json', { cache: 'no-store' })).ok;
+    const pv = await (await fetch('voice/previews/previews.json', { cache: 'no-store' })).json();
+    if (!hasVoice && pv.previews?.length) {
+      const row = document.getElementById('previewRow');
+      for (const p of pv.previews) {
+        const b = document.createElement('button'); b.textContent = 'Voice ' + p.n;
+        b.onclick = () => playAudioURL('voice/previews/' + p.file, { text: pv.text });
+        row.appendChild(b);
+      }
+      row.hidden = false;
+    }
+  } catch {}
+}
+loadVoiceFiles();
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+let t = 0, audioHold = 0, smokeMouth = null;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05); t += dt;
+  let target = VISEME.rest[0], targetW = 0;
+  const shape = audioShape();
+  if (voice.tl && source) {
+    // custom voice: exact per-letter timing from the audio clock
+    [target, targetW] = VISEME[visemeAt(voice.tl, audioCtx.currentTime - voice.t0)];
+  } else if (speaking && lip.tl) {
+    if (lip.playing) {
+      lip.u += dt / lip.unit * lip.speed;
+      // With real word timing, wait (mouth resting) at the end of a word for the voice to start the next.
+      const w = lip.tl.words[lip.word];
+      if (lip.synced && w) lip.u = Math.min(lip.u, w.t1 + 0.35);
+    }
+    [target, targetW] = VISEME[lip.playing ? visemeAt(lip.tl, lip.u) : 'rest'];
+  } else if (shape) {
+    target = shape.open; targetW = shape.width;
+  } else if (smokeMouth) {
+    [target, targetW] = smokeMouth;
+  } else {
+    target = 0; targetW = 0;                     // idle: the natural round hole
+  }
+  if (mouth.forced != null) [target, targetW] = Array.isArray(mouth.forced) ? mouth.forced : [mouth.forced, 0];
+  // Quick to reach each shape (speech is fast), a little softer on the way back.
+  const k = target > mouth.open ? 26 : 18;
+  mouth.open += (target - mouth.open) * (1 - Math.exp(-k * dt));
+  mouth.width = (mouth.width ?? 0) + (targetW - (mouth.width ?? 0)) * (1 - Math.exp(-20 * dt));
+  applyMouth(mouth.open, mouth.width);
+  lvl.style.width = (Math.max(0, (mouth.open + 0.6) / 1.6) * 100).toFixed(0) + '%';
+  updateSmoke(dt, t);
+  if (mixer) mixer.update(dt);
+  // Gesture while talking; for live audio, keep gesturing through short pauses.
+  if (source && audioLevel() > 0.08) audioHold = 0.6; else audioHold = Math.max(0, audioHold - dt);
+  updateGestures(t, dt, gesture.forced ?? (speaking || audioHold > 0), Math.max(0, mouth.open));
+  smokeMouth = updateSmoking(dt, gesture.forced ?? (speaking || audioHold > 0 || gesture.energy > 0.15));
+  updateLook(dt);
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

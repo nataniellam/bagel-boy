@@ -1,0 +1,6 @@
+.env
+.env.*
+voice/cache/
+voice/previews/
+.DS_Store
+node_modules/
