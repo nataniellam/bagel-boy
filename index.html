@@ -633,8 +633,30 @@ function updateSmoke(dt, t) {
 // filter end lands on the mouth.
 const SMOKE_EVERY = [5, 7];
 const DRAG_MOUTH = [-0.85, -1.0];   // [open, width] while taking a drag: more negative = smaller hole
-const smoking = { state: 'wait', t: 0, wait: 3, w: 0, pose: null };
+const smoking = { state: 'wait', t: 0, wait: 3, w: 0, pose: null, stretch: [1, 1] };
 window.smoking = smoking;
+// Rubber-hose arm: his arms are too short to reach round the front of the bagel, so while smoking
+// the upper arm and forearm stretch along their length. The hand and fingers keep their size and shape:
+// the forearm and hand ignore the stretch of the bone above them (no skew), and only stretch themselves.
+const stretch = { arm: 1, fore: 1 };
+function installStretch() {
+  const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _q = new THREE.Quaternion(), _pos = new THREE.Vector3();
+  for (const [name, own] of [['RightForeArm', () => stretch.fore], ['RightHand', () => 1]]) {
+    const b = bones[name].bone;
+    const compute = () => {
+      b.updateMatrix();
+      if (stretch.arm === 1 && stretch.fore === 1) { b.matrixWorld.multiplyMatrices(b.parent.matrixWorld, b.matrix); return; }
+      b.parent.matrixWorld.decompose(_p, _q, _s);             // parent's rotation, without its stretch
+      _pos.copy(b.position).applyMatrix4(b.parent.matrixWorld);  // joint sits at the end of the stretched parent
+      _q.multiply(b.quaternion);
+      b.matrixWorld.compose(_pos, _q, _s.set(_s.x, _s.x * own(), _s.x));
+    };
+    b.updateMatrixWorld = function () { compute(); this.matrixWorldNeedsUpdate = false; for (const c of this.children) c.updateMatrixWorld(true); };
+    b.updateWorldMatrix = function (up, down) { if (up && this.parent) this.parent.updateWorldMatrix(true, false); compute(); if (down) for (const c of this.children) c.updateWorldMatrix(false, true); };
+  }
+}
+const applyStretch = (a, f) => { stretch.arm = a; stretch.fore = f; bones.RightArm.bone.scale.set(1, a, 1); };
+const MAX_STRETCH = 2.6;
 function setupSmoking(root) {
   if (!mouth.frontWorld || !cigEnds.filter.parent || !bones.RightArm) return;
   // markers on the upper body so the exhale follows any lean/turn
@@ -643,20 +665,66 @@ function setupSmoking(root) {
   scene.add(mouthMarks.front, mouthMarks.back);
   bones.Spine2.bone.attach(mouthMarks.front); bones.Spine2.bone.attach(mouthMarks.back);
 
+  installStretch();
   const front = window.hole.axis.clone().multiplyScalar(FRONT_SIGN).normalize();
   const target = mouth.frontWorld.clone().addScaledVector(front, 0.008);
   const hips = bones.Hips.bone.getWorldPosition(new THREE.Vector3());
   const names = ['RightArm', 'RightForeArm', 'RightHand'];
   const B = names.map(n => bones[n]);
   const fore = bones.RightForeArm.bone, f = new THREE.Vector3(), tp = new THREE.Vector3(), el = new THREE.Vector3();
-  const sh = new THREE.Vector3(), hd = new THREE.Vector3();
-  // the bagel's bounds, slightly inflated
-  const bb = new THREE.Box3().setFromObject(mouth.mesh), bc = bb.getCenter(new THREE.Vector3());
-  const br = bb.getSize(new THREE.Vector3()).multiplyScalar(0.5 * 1.0);
+  const sh = new THREE.Vector3(), hd = new THREE.Vector3(), q = new THREE.Vector3();
+  // The bagel's real shape: looking at it from the front, each small cell stores how far the body
+  // reaches toward the camera and toward the back there. A point between the two is inside the bagel.
+  // (Limb vertices are left out; the hole's walls make the mouth count as solid, so fingers stay out too.)
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), front).normalize();
+  const CELL = 0.012, occ = new Map(), cellKey = (v) => Math.round(v.dot(right) / CELL) + ',' + Math.round(v.y / CELL);
+  {
+    // fill the grid from the body's triangles (not just its vertices, which leave gaps between them)
+    const body = mouth.mesh, g = body.geometry.attributes, n = g.position.count;
+    root.updateMatrixWorld(true);
+    const P = new Float32Array(n * 3), skip = new Uint8Array(n), v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      let bi = 0, bw = -1;
+      for (let k = 0; k < 4; k++) if (g.skinWeight.getComponent(i, k) > bw) { bw = g.skinWeight.getComponent(i, k); bi = g.skinIndex.getComponent(i, k); }
+      skip[i] = /Arm|Hand|Leg|Foot|Toe/.test(body.skeleton.bones[bi].name) ? 1 : 0;
+      body.getVertexPosition(i, v).applyMatrix4(body.matrixWorld); v.toArray(P, i * 3);
+    }
+    const add = (x, y, z) => { v.set(x, y, z); const key = cellKey(v), d = v.dot(front), span = occ.get(key); if (!span) occ.set(key, [d, d]); else { if (d < span[0]) span[0] = d; if (d > span[1]) span[1] = d; } };
+    const idx = body.geometry.index, tri = idx ? idx.count / 3 : n / 3;
+    for (let t = 0; t < tri; t++) {
+      const a = idx ? idx.getX(t * 3) : t * 3, b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1, c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      if (skip[a] || skip[b] || skip[c]) continue;
+      const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+      const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az, wx = P[c * 3] - ax, wy = P[c * 3 + 1] - ay, wz = P[c * 3 + 2] - az;
+      const steps = Math.min(40, Math.ceil(Math.max(Math.hypot(ux, uy, uz), Math.hypot(wx, wy, wz)) / (CELL * 0.6)));
+      for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps - i; j++) {
+        const s1 = i / steps, s2 = j / steps;
+        add(ax + ux * s1 + wx * s2, ay + uy * s1 + wy * s2, az + uz * s1 + wz * s2);
+      }
+    }
+  }
+  // how deep a ball of radius r at point v sits inside the bagel (0 if clear)
+  const depth = (v, r) => { const span = occ.get(cellKey(v)); if (!span) return 0; const d = v.dot(front); return Math.max(0, Math.min(span[1] - d, d - span[0]) + r); };
+  // points along the arm that must stay out, with a rough thickness for each part
+  // (the top of the upper arm is left out: it's where the arm joins the bagel's side)
+  const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb'].flatMap(f => [1, 2, 3, 4].map(n => bones['RightHand' + f + n]?.bone)).filter(Boolean);
+  const mid1 = bones.RightHandMiddle1?.bone;
+  const penetration = () => {
+    B[0].bone.getWorldPosition(sh); fore.getWorldPosition(el); B[2].bone.getWorldPosition(hd);
+    let pen = 0;
+    for (const t of [0.6, 0.8]) pen += depth(q.copy(sh).lerp(el, t), 0.03) ** 2;
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) pen += depth(q.copy(el).lerp(hd, t), 0.025) ** 2;
+    if (mid1) { const m = mid1.getWorldPosition(new THREE.Vector3()); pen += depth(q.copy(hd).lerp(m, 0.5), 0.022) ** 2 + depth(m, 0.015) ** 2; }
+    for (const b of FINGERS) pen += depth(b.getWorldPosition(q), 0.009) ** 2;
+    return pen;
+  };
+  const qFull = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()];
   const set = (p) => {
     B[0].bone.quaternion.copy(B[0].rest).multiply(_q.setFromEuler(_e.set(p[0], p[1], p[2])));
     B[1].bone.quaternion.copy(B[1].rest).multiply(_q.setFromEuler(_e.set(p[3], p[4], p[5])));
     B[2].bone.quaternion.copy(B[2].rest).multiply(_q.setFromEuler(_e.set(p[6], p[7], p[8])));
+    p[9] = THREE.MathUtils.clamp(p[9], 1, MAX_STRETCH); p[10] = THREE.MathUtils.clamp(p[10], 1, MAX_STRETCH);
+    applyStretch(p[9], p[10]);
   };
   const cost = (p) => {
     set(p);
@@ -668,18 +736,25 @@ function setupSmoking(root) {
     c += 0.0006 * Math.max(0, 0.45 - d.dot(front)) ** 2;          // cigarette points away from the face
     // level, or drooping slightly — never tilted up (between about -15° and 0°)
     c += 0.004 * Math.max(0, d.y - 0.0) ** 2 + 0.002 * Math.max(0, -0.26 - d.y) ** 2;
-    // keep the upper arm, elbow and most of the forearm outside the bagel (an ellipsoid around it)
-    B[0].bone.getWorldPosition(sh); B[2].bone.getWorldPosition(hd);
-    for (const q of [sh.clone().lerp(el, 0.5), el, el.clone().lerp(hd, 0.3)]) {
-      const r = Math.hypot((q.x - bc.x) / br.x, (q.y - bc.y) / br.y, (q.z - bc.z) / br.z);
-      c += 0.05 * Math.max(0, 1 - r) ** 2;
+    // the arm, hand and fingers stay outside the bagel: at the pose, and partway through the lift
+    // (the arm blends from rest to the pose, so check the in-between too)
+    B[0].bone.updateWorldMatrix(true, true);
+    c += 20 * penetration();
+    B.forEach((b, i) => qFull[i].copy(b.bone.quaternion));
+    for (const w of [0.4, 0.7]) {
+      B.forEach((b, i) => b.bone.quaternion.copy(b.rest).slerp(qFull[i], w));
+      applyStretch(1 + (p[9] - 1) * w, 1 + (p[10] - 1) * w);
+      c += 8 * penetration();
     }
-    c += 0.000002 * p.reduce((a, x) => a + x * x, 0);              // prefer smaller rotations
+    B.forEach((b, i) => b.bone.quaternion.copy(qFull[i])); applyStretch(p[9], p[10]);
+    c += 0.000002 * p.slice(0, 9).reduce((a, x) => a + x * x, 0);  // prefer smaller rotations
+    c += 0.0004 * ((p[9] - 1) ** 2 + (p[10] - 1) ** 2);            // ...and as little stretch as will do
     return c;
   };
+  smoking.solveStart = performance.now();
   let best = null, bestC = Infinity;
   const seeds = [[0, 0, -1.2, 0, 0, -1.8, 1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, -1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, -1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 0], [0.4, 0, -1.0, 0, 0, -2.2, 0, 0.5, 0], [-0.3, 0.3, -1.4, 0, 0, -1.6, 0, -0.5, 0], [0.2, -0.4, -0.8, 0, 0.3, -2.0, 0.3, 0, 0.3]];
-  for (const seed of seeds) {
+  for (const seed of seeds.flatMap(s => [[...s, 1.2, 1.2], [...s, 1.7, 1.7], [...s, 2.2, 1.6]])) {
     const p = seed.slice(); let c = cost(p), step = 0.4;
     while (step > 0.004) {
       let improved = false;
@@ -693,10 +768,16 @@ function setupSmoking(root) {
   }
   set(best);
   smoking.pose = B.map(b => b.bone.quaternion.clone());
+  smoking.stretch = [best[9], best[10]];
   cost(best); smoking.error = f.distanceTo(target);
   smoking.tiltDeg = THREE.MathUtils.radToDeg(Math.asin(tp.clone().sub(f).normalize().y));
+  smoking.penetration = penetration();
+  const t0 = performance.now() - smoking.solveStart;
+  smoking.solveMs = Math.round(t0);
   for (const b of B) b.bone.quaternion.copy(b.rest);
-  console.log('smoking pose: filter-to-mouth', (smoking.error * 100).toFixed(1), 'cm, tilt', smoking.tiltDeg.toFixed(0), '°');
+  applyStretch(1, 1);
+  console.log('smoking pose: stretch', smoking.stretch.map(x => x.toFixed(2)).join(' / '), 'pen', smoking.penetration.toExponential(1));
+  console.log('smoking pose: filter-to-mouth', (smoking.error * 100).toFixed(1), 'cm, tilt', smoking.tiltDeg.toFixed(0), '°, solved in', Math.round(t0), 'ms');
 }
 const ease = (x) => x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2;
 // phases (seconds): lift, drag, lower, exhale
@@ -719,6 +800,7 @@ function updateSmoking(dt, talking) {
   }
   // blend the arm toward the solved pose
   if (S.w > 0) ['RightArm', 'RightForeArm', 'RightHand'].forEach((n, i) => bones[n].bone.quaternion.slerp(S.pose[i], S.w));
+  applyStretch(1 + (S.stretch[0] - 1) * S.w, 1 + (S.stretch[1] - 1) * S.w);
   // ember flares and the stream thickens during the drag
   smoke.boost = S.state === 'drag' ? Math.sin(Math.min(1, S.t / PH.drag) * Math.PI) : 0;
   // exhale: a puff pushed out of the mouth, strongest at the start
