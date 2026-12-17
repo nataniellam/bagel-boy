@@ -358,6 +358,34 @@ function updateGestures(t, dt, talking, syllable) {
 }
 
 
+// ---------- keep the bagel body off the arm bones ----------
+// The body was partly skinned to the upper-arm bones, so lifting and stretching an arm (the drag,
+// talking gestures) squashed the top of the bagel. Those weights go to the shoulder on the same side,
+// which the arms don't move, so the body keeps its shape whatever the arms do.
+function freeBody(root) {
+  const body = root.getObjectByName(M.body);
+  if (!body?.skeleton) return;
+  const bn = body.skeleton.bones.map(b => b.name.replace(/^mixamorig:?/, ''));
+  const shoulder = { Left: bn.indexOf('LeftShoulder'), Right: bn.indexOf('RightShoulder') };
+  const si = body.geometry.attributes.skinIndex, sw = body.geometry.attributes.skinWeight;
+  let moved = 0;
+  for (let i = 0; i < si.count; i++) {
+    const w = {};
+    for (let k = 0; k < 4; k++) {
+      const wt = sw.getComponent(i, k); if (!(wt > 0)) continue;
+      let j = si.getComponent(i, k);
+      const m = /^(Left|Right)(Arm|ForeArm|Hand)/.exec(bn[j]);
+      if (m && shoulder[m[1]] >= 0) { j = shoulder[m[1]]; moved++; }
+      w[j] = (w[j] || 0) + wt;
+    }
+    const e = Object.entries(w);
+    si.setXYZW(i, ...[0, 1, 2, 3].map(k => e[k] ? +e[k][0] : 0));
+    sw.setXYZW(i, ...[0, 1, 2, 3].map(k => e[k] ? e[k][1] : 0));
+  }
+  si.needsUpdate = sw.needsUpdate = true;
+  window.bodyFreed = moved;
+}
+
 // ---------- glue the cap to the bagel ----------
 // The cap was skinned to the head bone and the top of the bagel to the shoulders, so gestures pulled
 // them apart and opened a gap. Here the cap takes its bone weights from the bagel surface beneath it:
@@ -947,6 +975,7 @@ const onModel = (gltf) => {
   mixer = new THREE.AnimationMixer(root);
   if (gltf.animations[0]) { action = mixer.clipAction(gltf.animations[0]); action.play(); }
   setupGestures(root);
+  freeBody(root);
   glueCap(root);
   cleanArms(root);
   seatCigarette(root);
