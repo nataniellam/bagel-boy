@@ -414,6 +414,41 @@ function glueCap(root) {
 // It is then skinned rigidly to the hand so it moves with the gestures.
 const CIGARETTE_LENGTH = 0.5;
 const cigEnds = { filter: new THREE.Object3D(), tip: new THREE.Object3D() };   // fraction of the model's original cigarette length
+// ---------- arms without the dark ink outlines ----------
+// The arms share the model's single texture, so instead of editing it they get their own copy of the
+// material whose shader repaints dark texels (the ink lines) in the arm's own skin tone. Light parts
+// of the texture, and every other part of the model, are untouched.
+const ARM_PARTS = ['tripo_part_3', 'tripo_part_4'];          // left arm, right arm
+function cleanArms(root) {
+  const arms = ARM_PARTS.map(n => root.getObjectByName(n)).filter(Boolean);
+  if (!arms.length) return;
+  const map = arms[0].material.map;
+  // skin tone: median of the lighter texels the arms actually use (read from a small copy of the texture)
+  const N = 512, cv = Object.assign(document.createElement('canvas'), { width: N, height: N }), cx = cv.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(map.image, 0, 0, N, N);
+  const px = cx.getImageData(0, 0, N, N).data, rs = [], gs = [], bs = [];
+  for (const m of arms) {
+    const uv = m.geometry.attributes.uv, ix = m.geometry.index;
+    for (let t = 0; t < ix.count; t += 3) {
+      let u = 0, v = 0; for (let k = 0; k < 3; k++) { u += uv.getX(ix.getX(t + k)) / 3; v += uv.getY(ix.getX(t + k)) / 3; }
+      const x = Math.min(N - 1, Math.floor(u * N)), y = Math.min(N - 1, Math.floor((map.flipY ? 1 - v : v) * N)), o = (y * N + x) * 4;
+      if (0.2126 * px[o] + 0.7152 * px[o + 1] + 0.0722 * px[o + 2] > 110) { rs.push(px[o]); gs.push(px[o + 1]); bs.push(px[o + 2]); }
+    }
+  }
+  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1] / 255;
+  const skin = rs.length ? new THREE.Color().setRGB(med(rs), med(gs), med(bs), THREE.SRGBColorSpace) : new THREE.Color(0xc8914c);
+  const mat = arms[0].material.clone();
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uSkin = { value: skin };
+    sh.fragmentShader = 'uniform vec3 uSkin;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+      { float l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        diffuseColor.rgb = mix(diffuseColor.rgb, uSkin, smoothstep(0.30, 0.06, l)); }`);
+  };
+  mat.customProgramCacheKey = () => 'arm-no-outline';
+  for (const m of arms) m.material = mat;
+  window.armSkin = '#' + skin.getHexString();
+}
+
 function seatCigarette(root) {
   const cig = root.getObjectByName('tripo_part_9');
   const B = n => root.getObjectByName('mixamorig' + n) || root.getObjectByName('mixamorig:' + n);
@@ -883,6 +918,7 @@ const onModel = (gltf) => {
   if (gltf.animations[0]) { action = mixer.clipAction(gltf.animations[0]); action.play(); }
   setupGestures(root);
   glueCap(root);
+  cleanArms(root);
   seatCigarette(root);
   setupSmoke(root);
   setupSmoking(root);
