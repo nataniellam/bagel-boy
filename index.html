@@ -22,8 +22,7 @@
     box-shadow: 3px 3px 0 var(--ink); opacity: 0; transition: opacity .2s; pointer-events: none; }
   #bubble.on { opacity: 1; }
   .row { display: flex; gap: 8px; }
-  .row + .row { margin-top: 8px; }
-  .row[hidden] + .row { margin-top: 0; }
+  #panel { display: flex; flex-direction: column; gap: 10px; }   /* even gaps; hidden rows take no space */
   input[type=text] { flex: 1; font: inherit; font-size: 16px; padding: 10px 12px;
     border: 2px solid var(--ink); border-radius: 10px; min-width: 0; }
   button, label.btn { font: inherit; font-weight: 700; font-size: 14px; padding: 10px 14px;
