@@ -48,7 +48,10 @@
   .meter { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; }
   .meter i { flex: 1; height: 8px; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; }
   .meter b { display: block; height: 100%; width: 0; background: var(--red); }
-  #loading { position: fixed; inset: 0; display: grid; place-items: center; font-weight: 700; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; font-weight: 700; pointer-events: none; }
+  #loading[hidden] { display: none; }
+  .seg button { flex: 1; justify-content: center; }
+  .seg button[aria-pressed=true] { background: var(--ink); color: #fff; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -62,6 +65,10 @@
 <div id="loading">Loading the bagel…</div>
 <div id="bubble"></div>
 <div id="panel">
+  <div class="row seg" id="modelRow" role="group" aria-label="Model">
+    <button type="button" data-model="classic" aria-pressed="false">Bagel Boy</button>
+    <button type="button" data-model="two" aria-pressed="false">Bagel Boy 2</button>
+  </div>
   <div class="row" id="sayRow" hidden>
     <input id="line" type="text" value="Yo! Fresh bagels, every morning. Come through." aria-label="What should the mascot say?">
     <button id="say" class="primary">Say it</button>
@@ -357,16 +364,14 @@ function updateGestures(t, dt, talking, syllable) {
 // its rim copies the nearest bagel vertex exactly (no seam), blending to one shared set higher up
 // so the crown stays rigid instead of stretching.
 function glueCap(root) {
-  const cap = root.getObjectByName('tripo_part_2'), body = root.getObjectByName('tripo_part_1');
-  if (!cap || !body || cap.skeleton !== body.skeleton && cap.skeleton.bones.length !== body.skeleton.bones.length) return;
+  // The cap may be one part or several (crown, brim, button…); they all take weights from the same bagel.
+  const body = root.getObjectByName(M.body), caps = M.cap.map(n => root.getObjectByName(n)).filter(Boolean);
+  if (!body || !caps.length) return;
   const toWorld = (m) => { const p = m.geometry.attributes.position, a = new Float32Array(p.count * 3), v = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld); a.set([v.x, v.y, v.z], i * 3); } return a; };
-  const C = toWorld(cap), Bp = toWorld(body);
+  const Cs = caps.map(toWorld), Bp = toWorld(body);
   const bJ = body.geometry.attributes.skinIndex, bW = body.geometry.attributes.skinWeight;
-  const cJ = cap.geometry.attributes.skinIndex, cW = cap.geometry.attributes.skinWeight;
-  // map body bone indices onto the cap's skeleton (same bones, possibly different order)
-  const remap = body.skeleton.bones.map(b => cap.skeleton.bones.indexOf(b));
-  let capMinY = Infinity; for (let i = 1; i < C.length; i += 3) capMinY = Math.min(capMinY, C[i]);
+  let capMinY = Infinity; for (const C of Cs) for (let i = 1; i < C.length; i += 3) capMinY = Math.min(capMinY, C[i]);
   // spatial hash of the upper bagel vertices
   const cell = 0.02, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
   for (let i = 0; i < Bp.length / 3; i++) {
@@ -384,43 +389,51 @@ function glueCap(root) {
     }
     return [best, Math.sqrt(bd)];
   };
-  const weightsOf = (i) => { const o = {}; for (let k = 0; k < 4; k++) { const w = bW.getComponent(i, k); if (w > 0) { const j = remap[bJ.getComponent(i, k)]; o[j] = (o[j] || 0) + w; } } return o; };
-  // nearest bagel vertex for every cap vertex, and the shared set from where they touch
-  const near = [], shared = {};
-  for (let i = 0; i < C.length / 3; i++) {
-    const [bi, d] = nearest(C[i * 3], C[i * 3 + 1], C[i * 3 + 2]);
-    near.push([bi, d]);
-    if (bi >= 0 && d < 0.015) for (const [j, w] of Object.entries(weightsOf(bi))) shared[j] = (shared[j] || 0) + w;
+  // weights keyed by the bagel's bone index (remapped onto each cap part's skeleton below)
+  const weightsOf = (i) => { const o = {}; for (let k = 0; k < 4; k++) { const w = bW.getComponent(i, k); if (w > 0) { const j = bJ.getComponent(i, k); o[j] = (o[j] || 0) + w; } } return o; };
+  // nearest bagel vertex for every cap vertex, and one shared set from where any part touches,
+  // so all the pieces move as one rigid cap
+  const nears = [], shared = {};
+  for (const C of Cs) {
+    const near = [];
+    for (let i = 0; i < C.length / 3; i++) {
+      const [bi, d] = nearest(C[i * 3], C[i * 3 + 1], C[i * 3 + 2]);
+      near.push([bi, d]);
+      if (bi >= 0 && d < 0.015) for (const [j, w] of Object.entries(weightsOf(bi))) shared[j] = (shared[j] || 0) + w;
+    }
+    nears.push(near);
   }
   const sum = Object.values(shared).reduce((a, b) => a + b, 0) || 1;
   for (const j in shared) shared[j] /= sum;
-  for (let i = 0; i < near.length; i++) {
-    const [bi, d] = near[i];
-    const t = bi < 0 ? 1 : THREE.MathUtils.smoothstep(d, 0.008, 0.04);   // 0 at the rim, 1 a few cm up
-    const mix = {};
-    if (bi >= 0) for (const [j, w] of Object.entries(weightsOf(bi))) mix[j] = (mix[j] || 0) + w * (1 - t);
-    for (const [j, w] of Object.entries(shared)) mix[j] = (mix[j] || 0) + w * t;
-    const top = Object.entries(mix).sort((a, b) => b[1] - a[1]).slice(0, 4);
-    const tot = top.reduce((a, [, w]) => a + w, 0) || 1;
-    cJ.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? +top[k][0] : 0));
-    cW.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? top[k][1] / tot : 0));
-  }
-  cJ.needsUpdate = cW.needsUpdate = true;
+  caps.forEach((cap, ci) => {
+    const remap = body.skeleton.bones.map(b => cap.skeleton.bones.indexOf(b));
+    const cJ = cap.geometry.attributes.skinIndex, cW = cap.geometry.attributes.skinWeight, near = nears[ci];
+    for (let i = 0; i < near.length; i++) {
+      const [bi, d] = near[i];
+      const t = bi < 0 ? 1 : THREE.MathUtils.smoothstep(d, 0.008, 0.04);   // 0 at the rim, 1 a few cm up
+      const mix = {};
+      if (bi >= 0) for (const [j, w] of Object.entries(weightsOf(bi))) mix[j] = (mix[j] || 0) + w * (1 - t);
+      for (const [j, w] of Object.entries(shared)) mix[j] = (mix[j] || 0) + w * t;
+      const top = Object.entries(mix).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const tot = top.reduce((a, [, w]) => a + w, 0) || 1;
+      cJ.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? Math.max(0, remap[+top[k][0]]) : 0));
+      cW.setXYZW(i, ...[0, 1, 2, 3].map(k => top[k] ? top[k][1] / tot : 0));
+    }
+    cJ.needsUpdate = cW.needsUpdate = true;
+  });
 }
 
 // ---------- re-seat the cigarette between the index and middle fingers ----------
 // Moves the cigarette mesh (in the rest pose) so it passes through the gap between the index and middle
 // fingers, crosswise to them: a short filter end on the palm side, the lit end out the back of the hand.
 // It is then skinned rigidly to the hand so it moves with the gestures.
-const CIGARETTE_LENGTH = 0.5;
 const cigEnds = { filter: new THREE.Object3D(), tip: new THREE.Object3D() };   // fraction of the model's original cigarette length
 // ---------- arms and hands without the dark ink outlines ----------
 // The arms share the model's single texture, so instead of editing it they get their own copy of the
 // material whose shader repaints dark texels (the ink lines) in the arm's own skin tone. Light parts
 // of the texture, and every other part of the model, are untouched.
-const ARM_PARTS = ['tripo_part_3', 'tripo_part_4', 'tripo_part_new_2', 'tripo_part_new_0'];   // left/right arm, left/right hand
 function cleanArms(root) {
-  const arms = ARM_PARTS.map(n => root.getObjectByName(n)).filter(Boolean);
+  const arms = M.arms.map(n => root.getObjectByName(n)).filter(Boolean);
   if (!arms.length) return;
   const map = arms[0].material.map;
   // skin tone: median of the lighter texels the arms actually use (read from a small copy of the texture)
@@ -450,7 +463,7 @@ function cleanArms(root) {
 }
 
 function seatCigarette(root) {
-  const cig = root.getObjectByName('tripo_part_9');
+  const cig = root.getObjectByName(M.cig);
   const B = n => root.getObjectByName('mixamorig' + n) || root.getObjectByName('mixamorig:' + n);
   const hand = B('RightHand'), i1 = B('RightHandIndex1'), i2 = B('RightHandIndex2'), m1 = B('RightHandMiddle1'), m2 = B('RightHandMiddle2');
   if (!cig || !hand || !i1 || !i2 || !m1 || !m2) return;
@@ -480,7 +493,7 @@ function seatCigarette(root) {
   const axis = lit.clone().sub(filter).normalize();
   const q = new THREE.Quaternion().setFromUnitVectors(axis, dir);
   // Shorten along its length only (thickness unchanged): I + (s - 1) * axis * axisᵀ
-  const s = CIGARETTE_LENGTH, d = axis;
+  const s = M.cigLength, d = axis;
   const shorten = new THREE.Matrix4().set(
     1 + (s - 1) * d.x * d.x, (s - 1) * d.x * d.y,     (s - 1) * d.x * d.z,     0,
     (s - 1) * d.y * d.x,     1 + (s - 1) * d.y * d.y, (s - 1) * d.y * d.z,     0,
@@ -492,8 +505,8 @@ function seatCigarette(root) {
     .multiply(new THREE.Matrix4().makeRotationFromQuaternion(q))
     .multiply(shorten)
     .multiply(new THREE.Matrix4().makeTranslation(-grip.x, -grip.y, -grip.z));
-  const M = cig.matrixWorld.clone().invert().multiply(move).multiply(cig.matrixWorld);
-  cig.geometry.applyMatrix4(M);                                 // moves positions and normals
+  const toLocal = cig.matrixWorld.clone().invert().multiply(move).multiply(cig.matrixWorld);
+  cig.geometry.applyMatrix4(toLocal);                                 // moves positions and normals
 
   // Skin every vertex fully to the hand bone.
   const hi = cig.skeleton.bones.indexOf(hand);
@@ -502,7 +515,8 @@ function seatCigarette(root) {
   si.needsUpdate = sw.needsUpdate = true;
   cig.geometry.computeBoundingSphere();
   // Markers on the filter and lit ends that move with the hand (used to aim the cigarette at the mouth).
-  const L = lit.distanceTo(filter) * CIGARETTE_LENGTH;
+  const L = lit.distanceTo(filter) * M.cigLength;
+  window.cigLengthCm = +(L * 100).toFixed(1);
   cigEnds.filter.position.copy(anchor).addScaledVector(dir, -0.25 * L);
   cigEnds.tip.position.copy(anchor).addScaledVector(dir, 0.75 * L);
   scene.add(cigEnds.filter, cigEnds.tip); hand.attach(cigEnds.filter); hand.attach(cigEnds.tip);
@@ -519,9 +533,9 @@ function softTexture(draw) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 function setupSmoke(root) {
-  const cig = root.getObjectByName('tripo_part_9'), wisp = root.getObjectByName('tripo_part_10');
+  const cig = root.getObjectByName(M.cig), wisp = M.wisp && root.getObjectByName(M.wisp);
   if (!cig) return;
-  // The model has a static smoke squiggle (part 10); hide it, real smoke replaces it.
+  // The first model has a static smoke squiggle; hide it, real smoke replaces it.
   if (wisp) wisp.visible = false;
   // The lit end is the end of the cigarette farthest from the hand holding it.
   const v = new THREE.Vector3(), cpos = cig.geometry.attributes.position;
@@ -743,7 +757,7 @@ function setupSmoking(root) {
   // points along the arm that must stay out, with a rough thickness for each part
   // (the top of the upper arm is left out: it's where the arm joins the bagel's side)
   const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb'].flatMap(f => [1, 2, 3, 4].map(n => bones['RightHand' + f + n]?.bone)).filter(Boolean);
-  const mid1 = bones.RightHandMiddle1?.bone;
+  const mid1 = bones.RightHandMiddle1?.bone, cf = new THREE.Vector3(), ct = new THREE.Vector3();
   const penetration = () => {
     B[0].bone.getWorldPosition(sh); fore.getWorldPosition(el); B[2].bone.getWorldPosition(hd);
     let pen = 0;
@@ -751,6 +765,9 @@ function setupSmoking(root) {
     for (const t of [0, 0.25, 0.5, 0.75, 1]) pen += depth(q.copy(el).lerp(hd, t), 0.025) ** 2;
     if (mid1) { const m = mid1.getWorldPosition(new THREE.Vector3()); pen += depth(q.copy(hd).lerp(m, 0.5), 0.022) ** 2 + depth(m, 0.015) ** 2; }
     for (const b of FINGERS) pen += depth(b.getWorldPosition(q), 0.009) ** 2;
+    // the cigarette itself: its lit half must be outside too, not poking back into the bagel
+    cigEnds.filter.getWorldPosition(cf); cigEnds.tip.getWorldPosition(ct);
+    for (const t of [0.5, 0.75, 1]) pen += depth(q.copy(cf).lerp(ct, t), 0.006) ** 2;
     return pen;
   };
   const qFull = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()];
@@ -893,13 +910,26 @@ function updateLook(dt) {
 // ---------- load ----------
 let mixer, action;
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-// The model file sits beside this page (local server, GitHub Pages). On claude.ai it's an uploaded asset instead.
-const MODEL_URLS = ['bagel-boy-v3.2.glb', '/_blob/63630a91d4dc59734153fe71558d1af6'];
+// Two models with the same Mixamo skeleton, split into parts differently. Each lists the parts the
+// setup steps need by name: the bagel body, the cap piece(s), the cigarette, the static smoke (if any),
+// and the arms and hands. cigLength is the cigarette's length as a fraction of the modelled one.
+// The files sit beside this page (local server, GitHub Pages); on claude.ai they're uploaded assets instead.
+const MODELS = {
+  classic: { label: 'Bagel Boy', urls: ['bagel-boy-v3.2.glb', '/_blob/63630a91d4dc59734153fe71558d1af6'],
+    body: 'tripo_part_1', cap: ['tripo_part_2'], cig: 'tripo_part_9', wisp: 'tripo_part_10', cigLength: 0.5,
+    arms: ['tripo_part_3', 'tripo_part_4', 'tripo_part_new_2', 'tripo_part_new_0'] },
+  two: { label: 'Bagel Boy 2', urls: ['bagel-boy-2.glb', '/_blob/7d6b35b11964891f0b9a90013b51ae54'],
+    body: 'tripo_part_0', cap: ['tripo_part_1', 'tripo_part_2', 'tripo_part_13', 'tripo_part_14', 'tripo_part_15', 'tripo_part_17'],
+    cig: 'tripo_part_18', wisp: null, cigLength: 0.8,
+    arms: ['tripo_part_new_0', 'tripo_part_new_1', 'tripo_part_6', 'tripo_part_7'] },   // forearms and hands (the sleeves keep their camo)
+};
+let M = null, modelRoot = null, loadToken = 0;
+const loadingEl = document.getElementById('loading');
 const onModel = (gltf) => {
   const root = gltf.scene;
-  scene.add(root);
-  let mesh;
-  root.traverse(o => { if (o.isMesh) { o.castShadow = true; if (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count) mesh = o; } });
+  scene.add(root); modelRoot = root;
+  let mesh = root.getObjectByName(M.body);
+  root.traverse(o => { if (o.isMesh) { o.castShadow = true; if (!mesh) mesh = o; } });
   root.updateMatrixWorld(true);
   setupMouth(root, mesh);
 
@@ -922,14 +952,58 @@ const onModel = (gltf) => {
   seatCigarette(root);
   setupSmoke(root);
   setupSmoking(root);
-  document.getElementById('loading').remove();
+  loadingEl.hidden = true;
 };
-(function loadModel(i) {
-  loader.load(MODEL_URLS[i], onModel, undefined, (e) => {
-    if (i + 1 < MODEL_URLS.length) return loadModel(i + 1);
-    document.getElementById('loading').textContent = 'Could not load the model.'; console.error(e);
-  });
-})(0);
+// Take the current model out and reset everything the setup steps built for it.
+function unloadModel() {
+  if (!modelRoot) return;
+  mixer?.stopAllAction(); mixer = null; action = null;
+  for (const o of [cigEnds.filter, cigEnds.tip, mouthMarks.front, mouthMarks.back, smoke.emitter]) o.removeFromParent();
+  if (smoke.points) { scene.remove(smoke.points); smoke.points.geometry.dispose(); smoke.material.dispose(); }
+  if (smoke.ember) { scene.remove(smoke.ember); smoke.ember.material.dispose(); }
+  Object.assign(smoke, { ready: false, n: 0, acc: 0, puff: 0, puffAcc: 0, boost: 0, lastTip: null, points: null, ember: null });
+  Object.assign(smoking, { state: 'wait', t: 0, wait: 3, w: 0, pose: null, stretch: [1, 1] });
+  stretch.arm = stretch.fore = 1;
+  Object.assign(mouth, { mesh: null, verts: null, base: null, data: null, frontWorld: null, centerWorld: null });
+  window.hole = null;
+  for (const k of Object.keys(bones)) delete bones[k];
+  scene.remove(modelRoot);
+  modelRoot.traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [].concat(o.material)) { for (const v of Object.values(m)) if (v?.isTexture) v.dispose(); m.dispose(); } } });
+  modelRoot = null;
+}
+function loadModel(key) {
+  const token = ++loadToken, cfg = MODELS[key];
+  unloadModel();
+  M = cfg;
+  loadingEl.textContent = 'Loading the bagel…'; loadingEl.hidden = false;
+  (function tryUrl(i) {
+    loader.load(cfg.urls[i], (gltf) => {
+      if (token !== loadToken) return;
+      try { onModel(gltf); } catch (err) { console.error(err); loadingEl.textContent = 'Could not set up the model.'; }
+    }, undefined, (e) => {
+      if (token !== loadToken) return;
+      if (i + 1 < cfg.urls.length) return tryUrl(i + 1);
+      loadingEl.textContent = 'Could not load the model.'; console.error(e);
+    });
+  })(0);
+}
+window.loadModel = loadModel;
+window.viewer = { THREE, scene, camera, controls, get root() { return modelRoot; } };   // handy in devtools
+
+// ---------- model switcher ----------
+const modelBtns = [...document.querySelectorAll('#modelRow [data-model]')];
+function chooseModel(key) {
+  if (!MODELS[key] || M === MODELS[key]) return;
+  for (const b of modelBtns) b.setAttribute('aria-pressed', String(b.dataset.model === key));
+  try { localStorage.setItem('bagel.model', key); } catch {}
+  loadModel(key);
+}
+for (const b of modelBtns) b.addEventListener('click', () => chooseModel(b.dataset.model));
+{
+  let first = new URLSearchParams(location.search).get('model');
+  try { first = MODELS[first] ? first : localStorage.getItem('bagel.model'); } catch {}
+  chooseModel(MODELS[first] ? first : 'classic');
+}
 
 // ---------- talking drivers ----------
 let audioCtx, analyser, buf, source, micStream;

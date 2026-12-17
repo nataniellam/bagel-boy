@@ -9,7 +9,8 @@ A talking 3D bagel mascot for the browser. The bagel hole is his mouth and it li
 | Path | What it is |
 | --- | --- |
 | `index.html` | The viewer (three.js, no build step) |
-| `bagel-boy-v3.2.glb` | The rigged mascot model |
+| `bagel-boy-v3.2.glb` | The rigged mascot model (Bagel Boy) |
+| `bagel-boy-2.glb` | Second model: camo bucket hat and bandana (Bagel Boy 2) |
 | `voice/lines.json` | The script: lines Bagel Boy can say, plus voice settings |
 | `voice/lines/roger/` | Pre-generated ElevenLabs audio + per-letter timing for each line |
 | `tools/voice.mjs` | Generates the lines with ElevenLabs |
