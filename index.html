@@ -68,6 +68,7 @@
   <div class="row seg" id="modelRow" role="group" aria-label="Model">
     <button type="button" data-model="classic" aria-pressed="false">Bagel Boy</button>
     <button type="button" data-model="two" aria-pressed="false">Bagel Boy 2</button>
+    <button type="button" data-model="three" aria-pressed="false">Bagel Boy 3</button>
   </div>
   <div class="row" id="sayRow" hidden>
     <input id="line" type="text" value="Yo! Fresh bagels, every morning. Come through." aria-label="What should the mascot say?">
@@ -179,6 +180,7 @@ function findHole(root, mesh) {
     const axis = new THREE.Vector3(); axis.setComponent(f, 1);
     return { center, axis, n: best.n, radius: Math.sqrt(best.n * ((y1 - y0) / N) * ((h1 - h0) / N) / Math.PI) };
   };
+  if (M.front === 'z') return tryAxis(2, 0);   // some models have other gaps (arm, board) that look like a hole from the side
   const a = tryAxis(2, 0), b = tryAxis(0, 2);
   return (a && (!b || a.n >= b.n)) ? a : b;
 }
@@ -323,38 +325,98 @@ const bones = {};
 const gesture = { energy: 0 };
 window.bones = bones; window.gesture = gesture;
 function setupGestures(root) {
-  root.traverse(o => { if (o.isBone) { const n = o.name.replace(/^mixamorig:?/, ''); bones[n] = { bone: o, rest: o.quaternion.clone() }; } });
+  // Bones are known by their Mixamo names (Spine2, RightArm…). A model with another skeleton gives a
+  // boneMap from those names to its own.
+  if (M.boneMap) {
+    for (const [n, own] of Object.entries(M.boneMap)) { const o = root.getObjectByName(own); if (o?.isBone) bones[n] = { bone: o, rest: o.quaternion.clone() }; }
+  } else root.traverse(o => { if (o.isBone) { const n = o.name.replace(/^mixamorig:?/, ''); bones[n] = { bone: o, rest: o.quaternion.clone() }; } });
 }
 const _q = new THREE.Quaternion(), _e = new THREE.Euler();
-function rot(name, x, y, z) {
-  const b = bones[name]; if (!b) return;
-  b.bone.quaternion.copy(b.rest).multiply(_q.setFromEuler(_e.set(x, y, z)));
+// Is this bone the named bone, or below it in the skeleton?
+const isUnder = (bone, names) => { for (let o = bone; o; o = o.parent) if (names.some(n => bones[n]?.bone === o)) return true; return false; };
+
+// Gesture axes, measured on the rig itself (skeletons differ in how their bones' local axes point).
+// For each bone, a role -> [axis 0/1/2, sign]:
+//   arms: up (hand comes forward), out (hand swings away from the body), twist (along the bone)
+//   forearms: bend (hand comes forward), twist, side · hands: twist, a, b
+//   spine: x, y, z — whichever axes move it the way Mixamo's x, y, z do (see below)
+const GA = {};
+window.GA = GA;
+function measureAxes() {
+  for (const k of Object.keys(GA)) delete GA[k];
+  const front = (window.hole?.axis.clone() ?? new THREE.Vector3(0, 0, 1)).setY(0).normalize();
+  const W = (o) => o.getWorldPosition(new THREE.Vector3());
+  const longAxis = (b, child) => { const p = child.position, a = [p.x, p.y, p.z].map(Math.abs); const i = a.indexOf(Math.max(...a)); return [i, Math.sign([p.x, p.y, p.z][i]) || 1]; };
+  const others = (i) => [0, 1, 2].filter(k => k !== i);
+  // which axis and sign moves `tip` most along `dir` when bone `name` turns (skipping `skip`)?
+  const best = (name, tip, score, skip) => {
+    const b = bones[name].bone, p0 = W(tip); let r = null;
+    for (const a of others(skip)) for (const sg of [1, -1]) {
+      const e = [0, 0, 0]; e[a] = 0.3 * sg;
+      b.quaternion.copy(bones[name].rest).multiply(_q.setFromEuler(_e.set(...e))); b.updateWorldMatrix(true, true);
+      const sc = score(W(tip).sub(p0));
+      if (!r || sc > r.sc) r = { a, sg, sc };
+      b.quaternion.copy(bones[name].rest); b.updateWorldMatrix(true, true);
+    }
+    return [r.a, r.sg];
+  };
+  const hips = bones.Hips ? W(bones.Hips.bone) : new THREE.Vector3();
+  const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), front);
+  for (const side of ['Left', 'Right']) {
+    const arm = bones[side + 'Arm'], fore = bones[side + 'ForeArm'], hand = bones[side + 'Hand'];
+    if (!arm || !fore || !hand) continue;
+    const out = W(hand.bone).sub(hips).setY(0); out.addScaledVector(front, -out.dot(front)).normalize();
+    const tw = longAxis(arm.bone, fore.bone);
+    GA[side + 'Arm'] = { twist: tw, up: best(side + 'Arm', hand.bone, d => d.dot(front), tw[0]), out: best(side + 'Arm', hand.bone, d => d.dot(out), tw[0]) };
+    const ftw = longAxis(fore.bone, hand.bone), bend = best(side + 'ForeArm', hand.bone, d => d.dot(front), ftw[0]);
+    GA[side + 'ForeArm'] = { twist: ftw, bend, side: [others(ftw[0]).find(k => k !== bend[0]), 1] };
+    const mid = bones[side + 'HandMiddle1']?.bone || hand.bone.children[0];
+    const htw = mid ? longAxis(hand.bone, mid) : [1, 1], [ha, hb] = others(htw[0]);
+    GA[side + 'Hand'] = { twist: htw, a: [ha, 1], b: [hb, 1] };
+  }
+  const top = bones.Head?.bone || bones.Neck?.bone;
+  for (const [name, next] of [['Spine', 'Spine1'], ['Spine1', 'Spine2'], ['Spine2', null]]) {
+    const b = bones[name]; if (!b || !top) continue;
+    const child = next ? bones[next]?.bone : (bones.Neck?.bone || top);
+    // named after the Mixamo axes the motions were first written for: x leans the top toward -side,
+    // z tips it back, y turns along the spine
+    const yaw = longAxis(b.bone, child);
+    GA[name] = { y: [yaw[0], 1], x: best(name, top, d => -d.dot(side), yaw[0]), z: best(name, top, d => -d.dot(front), yaw[0]) };
+  }
 }
-// Measured on this rig: rotating upper/forearms about -Z brings the hands forward (+Z is the front);
-// +X swings the left arm out and the right arm in.
-window.GESTURE_AXES = { armUp: ['z', -1], foreBend: ['z', -1], handFlip: ['y', 1] };
-function axisRot(name, spec, amount, extra = [0, 0, 0]) {
-  const v = [...extra]; v['xyz'.indexOf(spec[0])] += amount * spec[1]; rot(name, ...v);
+// Turn a bone from its rest pose by amounts given per role (radians).
+function pose(name, amt) {
+  const b = bones[name], g = GA[name]; if (!b || !g || M.still?.includes(name)) return;
+  const e = [0, 0, 0];
+  for (const [role, v] of Object.entries(amt)) { const r = g[role]; if (r) e[r[0]] += v * r[1]; }
+  b.bone.quaternion.copy(b.rest).multiply(_q.setFromEuler(_e.set(...e)));
+}
+// The smoking pose's starting guesses are written in Mixamo's axes; this converts one bone's [x, y, z].
+const MIXAMO_ROLES = { RightArm: { out: [0, -1], twist: [1, 1], up: [2, -1] }, RightForeArm: { side: [0, 1], twist: [1, 1], bend: [2, -1] }, RightHand: { a: [0, 1], twist: [1, 1], b: [2, 1] } };
+function fromMixamo(name, v) {
+  const out = [0, 0, 0];
+  for (const [role, [i, sg]] of Object.entries(MIXAMO_ROLES[name])) { const r = GA[name]?.[role]; if (r) out[r[0]] += v[i] * sg * r[1]; }
+  return out;
 }
 function updateGestures(t, dt, talking, syllable) {
   if (!Object.keys(bones).length) return;
   gesture.energy += ((talking ? 1 : 0) - gesture.energy) * (1 - Math.exp(-3 * dt));
-  const e = gesture.energy, A = window.GESTURE_AXES;
+  const e = gesture.energy;
   const breathe = Math.sin(t * 1.6) * 0.02;
   const swayL = Math.sin(t * 1.7), swayR = Math.sin(t * 1.3 + 2), beat = Math.sin(t * 3.1);
   // Body: breathing, a gentle side-to-side groove, nods on syllables
-  rot('Spine', breathe + e * 0.03 * beat, e * 0.08 * Math.sin(t * 0.9), e * 0.04 * Math.sin(t * 1.1));
-  rot('Spine1', breathe, 0, e * 0.03 * Math.sin(t * 1.1 + 1));
+  pose('Spine', { x: breathe + e * 0.03 * beat, y: e * 0.08 * Math.sin(t * 0.9), z: e * 0.04 * Math.sin(t * 1.1) });
+  pose('Spine1', { x: breathe, z: e * 0.03 * Math.sin(t * 1.1 + 1) });
   // the bagel has no neck: nod the upper body instead (the cap is glued to it)
-  rot('Spine2', e * (0.02 + syllable * 0.04), 0, 0);
-  // Arms: hands come up and talk, alternating sides
+  pose('Spine2', { x: e * (0.02 + syllable * 0.04) });
+  // Arms: hands come up and talk, alternating sides, slightly out to keep the mouth clear
   const liftL = e * (0.45 + 0.35 * swayL), liftR = e * (0.55 + 0.35 * swayR);
-  axisRot('LeftArm',  A.armUp, liftL * 0.6, [e * 0.3, 0, 0]);   // slightly out, keep the mouth clear
-  axisRot('RightArm', A.armUp, liftR * 0.6, [-e * 0.3, 0, 0]);
-  axisRot('LeftForeArm',  A.foreBend, liftL * 1.1 + e * 0.15 * beat);
-  axisRot('RightForeArm', A.foreBend, liftR * 1.1 - e * 0.15 * beat);
-  axisRot('LeftHand',  A.handFlip, e * 0.5 * Math.sin(t * 2.3));
-  axisRot('RightHand', A.handFlip, e * 0.5 * Math.sin(t * 2.1 + 1));
+  pose('LeftArm', { up: liftL * 0.6, out: e * 0.3 });
+  pose('RightArm', { up: liftR * 0.6, out: e * 0.3 });
+  pose('LeftForeArm', { bend: liftL * 1.1 + e * 0.15 * beat });
+  pose('RightForeArm', { bend: liftR * 1.1 - e * 0.15 * beat });
+  pose('LeftHand', { twist: e * 0.5 * Math.sin(t * 2.3) });
+  pose('RightHand', { twist: e * 0.5 * Math.sin(t * 2.1 + 1) });
 }
 
 
@@ -365,8 +427,9 @@ function updateGestures(t, dt, talking, syllable) {
 function freeBody(root) {
   const body = root.getObjectByName(M.body);
   if (!body?.skeleton) return;
-  const bn = body.skeleton.bones.map(b => b.name.replace(/^mixamorig:?/, ''));
-  const shoulder = { Left: bn.indexOf('LeftShoulder'), Right: bn.indexOf('RightShoulder') };
+  const sk = body.skeleton.bones, at = (n) => bones[n] ? sk.indexOf(bones[n].bone) : -1;
+  // every bone at or below each upper arm (forearm, hand, fingers, twist bones) hands its weight to the shoulder
+  const to = sk.map(b => isUnder(b, ['LeftArm']) ? at('LeftShoulder') : isUnder(b, ['RightArm']) ? at('RightShoulder') : -1);
   const si = body.geometry.attributes.skinIndex, sw = body.geometry.attributes.skinWeight;
   let moved = 0;
   for (let i = 0; i < si.count; i++) {
@@ -374,8 +437,7 @@ function freeBody(root) {
     for (let k = 0; k < 4; k++) {
       const wt = sw.getComponent(i, k); if (!(wt > 0)) continue;
       let j = si.getComponent(i, k);
-      const m = /^(Left|Right)(Arm|ForeArm|Hand)/.exec(bn[j]);
-      if (m && shoulder[m[1]] >= 0) { j = shoulder[m[1]]; moved++; }
+      if (to[j] >= 0) { j = to[j]; moved++; }
       w[j] = (w[j] || 0) + wt;
     }
     const e = Object.entries(w);
@@ -384,6 +446,66 @@ function freeBody(root) {
   }
   si.needsUpdate = sw.needsUpdate = true;
   window.bodyFreed = moved;
+}
+
+// ---------- parts that move as one piece ----------
+// Bracelets, a held skateboard…: their weights were spread over several bones (forearm, hand, thumb),
+// so they bent and stretched with the arm. Each is skinned fully to one bone instead.
+function rigidParts(root) {
+  for (const [name, boneName] of Object.entries(M.rigid || {})) {
+    const m = root.getObjectByName(name), b = bones[boneName]?.bone;
+    if (!m?.skeleton || !b) continue;
+    const j = m.skeleton.bones.indexOf(b), si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+    for (let i = 0; i < si.count; i++) { si.setXYZW(i, j, 0, 0, 0); sw.setXYZW(i, 1, 0, 0, 0); }
+    si.needsUpdate = sw.needsUpdate = true;
+  }
+}
+
+// ---------- dangling parts (a keychain) ----------
+// Hangs from its top ring like a pendulum and swings when the bagel moves: turning to follow the
+// cursor, leaning, nodding while talking. Driven by how the chest moves, with a little damping.
+const dangles = [];
+const DANGLE = { gain: 3.2, damping: 2.6, max: 0.6 };
+window.DANGLE = DANGLE; window.dangles = dangles;
+function setupDangles(root) {
+  dangles.length = 0;
+  const hips = bones.Hips?.bone; if (!hips) return;
+  for (const name of M.dangle || []) {
+    const m = root.getObjectByName(name); if (!m) continue;
+    const g = m.geometry.clone();
+    g.applyMatrix4(m.matrixWorld); g.deleteAttribute('skinIndex'); g.deleteAttribute('skinWeight');
+    g.computeBoundingBox();
+    const bb = g.boundingBox, top = new THREE.Vector3((bb.min.x + bb.max.x) / 2, bb.max.y, (bb.min.z + bb.max.z) / 2);
+    g.translate(-top.x, -top.y, -top.z);
+    const pivot = new THREE.Object3D(), mesh = new THREE.Mesh(g, m.material);
+    mesh.castShadow = true; pivot.position.copy(top); pivot.add(mesh);
+    scene.add(pivot); hips.attach(pivot); m.visible = false;
+    dangles.push({ pivot, rest: pivot.quaternion.clone(), len: Math.max(0.03, bb.max.y - bb.min.y), th: [0, 0], om: [0, 0], last: null, vel: new THREE.Vector3(), acc: new THREE.Vector3() });
+  }
+}
+const _dp = new THREE.Vector3(), _dw = new THREE.Quaternion(), _dq = new THREE.Quaternion(), _dpq = new THREE.Quaternion();
+function updateDangles(dt) {
+  if (!dangles.length || !window.hole || dt <= 0) return;
+  (mouthMarks.front.parent ? mouthMarks.front : bones.Spine2.bone).getWorldPosition(_dp);
+  const front = window.hole.axis.clone().setY(0).normalize(), down = new THREE.Vector3(0, -1, 0);
+  const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), front).normalize();
+  // axes that swing the bottom toward the front / toward the side
+  const axes = [new THREE.Vector3().crossVectors(down, front).normalize(), new THREE.Vector3().crossVectors(down, side).normalize()];
+  for (const d of dangles) {
+    if (!d.last) { d.last = _dp.clone(); continue; }
+    const v = _dp.clone().sub(d.last).divideScalar(dt); d.last.copy(_dp);
+    const a = v.clone().sub(d.vel).divideScalar(dt); d.vel.lerp(v, 1);
+    d.acc.lerp(a, 1 - Math.exp(-25 * dt));                      // smooth out frame-to-frame noise
+    const w2 = 9.8 / d.len;
+    for (const k of [0, 1]) {
+      const ak = d.acc.dot(k ? side : front);
+      d.om[k] += (-w2 * d.th[k] - DANGLE.damping * d.om[k] - DANGLE.gain * ak / d.len) * dt;
+      d.th[k] = THREE.MathUtils.clamp(d.th[k] + d.om[k] * dt, -DANGLE.max, DANGLE.max);
+    }
+    _dw.setFromAxisAngle(axes[0], d.th[0]).multiply(_dq.setFromAxisAngle(axes[1], d.th[1]));
+    d.pivot.parent.getWorldQuaternion(_dpq);
+    d.pivot.quaternion.copy(_dpq).invert().multiply(_dw).multiply(_dpq).multiply(d.rest);
+  }
 }
 
 // ---------- glue the cap to the bagel ----------
@@ -492,7 +614,7 @@ function cleanArms(root) {
 
 function seatCigarette(root) {
   const cig = root.getObjectByName(M.cig);
-  const B = n => root.getObjectByName('mixamorig' + n) || root.getObjectByName('mixamorig:' + n);
+  const B = n => bones[n]?.bone;
   const hand = B('RightHand'), i1 = B('RightHandIndex1'), i2 = B('RightHandIndex2'), m1 = B('RightHandMiddle1'), m2 = B('RightHandMiddle2');
   if (!cig || !hand || !i1 || !i2 || !m1 || !m2) return;
   const W = p => p.getWorldPosition(new THREE.Vector3());
@@ -568,7 +690,7 @@ function setupSmoke(root) {
   // The lit end is the end of the cigarette farthest from the hand holding it.
   const v = new THREE.Vector3(), cpos = cig.geometry.attributes.position;
   const hand = new THREE.Vector3();
-  (root.getObjectByName('mixamorigRightHand') || root.getObjectByName('mixamorig:RightHand'))?.getWorldPosition(hand);
+  bones.RightHand?.bone.getWorldPosition(hand);
   let far = null, tipIdx = 0, best = -1;
   for (let i = 0; i < cpos.count; i++) {
     v.fromBufferAttribute(cpos, i).applyMatrix4(cig.matrixWorld);
@@ -715,16 +837,22 @@ window.smoking = smoking;
 // Rubber-hose arm: his arms are too short to reach round the front of the bagel, so while smoking
 // the upper arm and forearm stretch along their length. The hand and fingers keep their size and shape:
 // the forearm and hand ignore the stretch of the bone above them (no skew), and only stretch themselves.
-const stretch = { arm: 1, fore: 1 };
-function installStretch() {
+const stretch = { arm: 1, fore: 1, y: true, axA: new THREE.Vector3(0, 1, 0), axF: new THREE.Vector3(0, 1, 0) };
+// scale by k along unit axis a (and not across it): I + (k - 1)·a·aᵀ
+const axisScale = (m, a, k) => m.set(
+  1 + (k - 1) * a.x * a.x, (k - 1) * a.x * a.y, (k - 1) * a.x * a.z, 0,
+  (k - 1) * a.y * a.x, 1 + (k - 1) * a.y * a.y, (k - 1) * a.y * a.z, 0,
+  (k - 1) * a.z * a.x, (k - 1) * a.z * a.y, 1 + (k - 1) * a.z * a.z, 0, 0, 0, 0, 1);
+// Mixamo rigs (bones along +Y): stretch with the bone's own scale.y, the forearm and hand undoing it.
+function installStretchY() {
   const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _q = new THREE.Quaternion(), _pos = new THREE.Vector3();
   for (const [name, own] of [['RightForeArm', () => stretch.fore], ['RightHand', () => 1]]) {
     const b = bones[name].bone;
     const compute = () => {
       b.updateMatrix();
       if (stretch.arm === 1 && stretch.fore === 1) { b.matrixWorld.multiplyMatrices(b.parent.matrixWorld, b.matrix); return; }
-      b.parent.matrixWorld.decompose(_p, _q, _s);             // parent's rotation, without its stretch
-      _pos.copy(b.position).applyMatrix4(b.parent.matrixWorld);  // joint sits at the end of the stretched parent
+      b.parent.matrixWorld.decompose(_p, _q, _s);
+      _pos.copy(b.position).applyMatrix4(b.parent.matrixWorld);
       _q.multiply(b.quaternion);
       b.matrixWorld.compose(_pos, _q, _s.set(_s.x, _s.x * own(), _s.x));
     };
@@ -732,7 +860,42 @@ function installStretch() {
     b.updateWorldMatrix = function (up, down) { if (up && this.parent) this.parent.updateWorldMatrix(true, false); compute(); if (down) for (const c of this.children) c.updateWorldMatrix(false, true); };
   }
 }
-const applyStretch = (a, f) => { stretch.arm = a; stretch.fore = f; bones.RightArm.bone.scale.set(1, a, 1); };
+// Other rigs: each bone stretches along the line to the next joint, whichever local axis that is.
+function installStretch() {
+  const arm = bones.RightArm.bone, fore = bones.RightForeArm.bone, hand = bones.RightHand.bone;
+  stretch.axA.copy(fore.position).normalize(); stretch.axF.copy(hand.position).normalize();
+  stretch.y = stretch.axA.y > 0.999 && stretch.axF.y > 0.999;
+  if (stretch.y) return installStretchY();
+  const SA = new THREE.Matrix4(), SF = new THREE.Matrix4(), L = new THREE.Matrix4(), U = new THREE.Matrix4(), p = new THREE.Vector3();
+  const on = () => stretch.arm !== 1 || stretch.fore !== 1;
+  arm.updateMatrix = function () {
+    this.matrix.compose(this.position, this.quaternion, this.scale);
+    if (stretch.arm !== 1) this.matrix.multiply(axisScale(SA, stretch.axA, stretch.arm));
+    this.matrixWorldNeedsUpdate = true;
+  };
+  // the forearm's world matrix with the upper arm's rotation but not its stretch; its joint sits at the stretched end
+  const foreFrame = (out) => {
+    L.compose(arm.position, arm.quaternion, arm.scale); out.multiplyMatrices(arm.parent.matrixWorld, L);
+    p.copy(fore.position).applyMatrix4(axisScale(SA, stretch.axA, stretch.arm));
+    return out.multiply(L.compose(p, fore.quaternion, fore.scale));
+  };
+  const computeFore = () => {
+    fore.updateMatrix();
+    if (!on()) return void fore.matrixWorld.multiplyMatrices(fore.parent.matrixWorld, fore.matrix);
+    foreFrame(fore.matrixWorld).multiply(axisScale(SF, stretch.axF, stretch.fore));
+  };
+  const computeHand = () => {
+    hand.updateMatrix();
+    if (!on()) return void hand.matrixWorld.multiplyMatrices(hand.parent.matrixWorld, hand.matrix);
+    p.copy(hand.position).applyMatrix4(axisScale(SF, stretch.axF, stretch.fore));
+    hand.matrixWorld.multiplyMatrices(foreFrame(U), L.compose(p, hand.quaternion, hand.scale));   // hand keeps its size
+  };
+  for (const [b, compute] of [[fore, computeFore], [hand, computeHand]]) {
+    b.updateMatrixWorld = function () { compute(); this.matrixWorldNeedsUpdate = false; for (const c of this.children) c.updateMatrixWorld(true); };
+    b.updateWorldMatrix = function (up, down) { if (up && this.parent) this.parent.updateWorldMatrix(true, false); compute(); if (down) for (const c of this.children) c.updateWorldMatrix(false, true); };
+  }
+}
+const applyStretch = (a, f) => { stretch.arm = a; stretch.fore = f; if (stretch.y) bones.RightArm.bone.scale.set(1, a, 1); bones.RightArm.bone.matrixWorldNeedsUpdate = true; };
 const MAX_STRETCH = 2.6;
 function setupSmoking(root) {
   if (!mouth.frontWorld || !cigEnds.filter.parent || !bones.RightArm) return;
@@ -760,10 +923,11 @@ function setupSmoking(root) {
     const body = mouth.mesh, g = body.geometry.attributes, n = g.position.count;
     root.updateMatrixWorld(true);
     const P = new Float32Array(n * 3), skip = new Uint8Array(n), v = new THREE.Vector3();
+    const limb = body.skeleton.bones.map(b => isUnder(b, ['LeftArm', 'RightArm', 'LeftUpLeg', 'RightUpLeg']) ? 1 : 0);
     for (let i = 0; i < n; i++) {
       let bi = 0, bw = -1;
       for (let k = 0; k < 4; k++) if (g.skinWeight.getComponent(i, k) > bw) { bw = g.skinWeight.getComponent(i, k); bi = g.skinIndex.getComponent(i, k); }
-      skip[i] = /Arm|Hand|Leg|Foot|Toe/.test(body.skeleton.bones[bi].name) ? 1 : 0;
+      skip[i] = limb[bi];
       body.getVertexPosition(i, v).applyMatrix4(body.matrixWorld); v.toArray(P, i * 3);
     }
     const add = (x, y, z) => { v.set(x, y, z); const key = cellKey(v), d = v.dot(front), span = occ.get(key); if (!span) occ.set(key, [d, d]); else { if (d < span[0]) span[0] = d; if (d > span[1]) span[1] = d; } };
@@ -834,7 +998,8 @@ function setupSmoking(root) {
   smoking.solveStart = performance.now();
   let best = null, bestC = Infinity;
   const seeds = [[0, 0, -1.2, 0, 0, -1.8, 1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, -1.0, 0, 0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, -1.0], [0, 0, -1.2, 0, 0, -1.8, 0, 0, 0], [0.4, 0, -1.0, 0, 0, -2.2, 0, 0.5, 0], [-0.3, 0.3, -1.4, 0, 0, -1.6, 0, -0.5, 0], [0.2, -0.4, -0.8, 0, 0.3, -2.0, 0.3, 0, 0.3]];
-  for (const seed of seeds.flatMap(s => [[...s, 1.2, 1.2], [...s, 1.7, 1.7], [...s, 2.2, 1.6]])) {
+  const conv = (s) => [...fromMixamo('RightArm', s.slice(0, 3)), ...fromMixamo('RightForeArm', s.slice(3, 6)), ...fromMixamo('RightHand', s.slice(6, 9))];
+  for (const seed of seeds.map(conv).flatMap(s => [[...s, 1.2, 1.2], [...s, 1.7, 1.7], [...s, 2.2, 1.6]])) {
     const p = seed.slice(); let c = cost(p), step = 0.4;
     while (step > 0.004) {
       let improved = false;
@@ -942,6 +1107,12 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 // setup steps need by name: the bagel body, the cap piece(s), the cigarette, the static smoke (if any),
 // and the arms and hands. cigLength is the cigarette's length as a fraction of the modelled one.
 // The files sit beside this page (local server, GitHub Pages); on claude.ai they're uploaded assets instead.
+// Bagel Boy 3 has an Unreal-style skeleton; these are its names for the Mixamo bones the code uses.
+const ueSide = (S, s) => Object.fromEntries([
+  [S + 'Shoulder', 'clavicle_' + s], [S + 'Arm', 'upperarm_' + s], [S + 'ForeArm', 'lowerarm_' + s], [S + 'Hand', 'hand_' + s],
+  [S + 'UpLeg', 'thigh_' + s], [S + 'Leg', 'calf_' + s], [S + 'Foot', 'foot_' + s], [S + 'ToeBase', 'ball_' + s],
+  ...['Index', 'Middle', 'Ring', 'Pinky', 'Thumb'].flatMap(f => [1, 2, 3].map(n => [S + 'Hand' + f + n, f.toLowerCase() + '_0' + n + '_' + s]))]);
+const UE_BONES = { Hips: 'pelvis', Spine: 'spine_02', Spine1: 'spine_03', Spine2: 'spine_05', Neck: 'neck_01', Head: 'head', ...ueSide('Left', 'l'), ...ueSide('Right', 'r') };
 const MODELS = {
   classic: { label: 'Bagel Boy', urls: ['bagel-boy-v3.2.glb', '/_blob/63630a91d4dc59734153fe71558d1af6'],
     body: 'tripo_part_1', cap: ['tripo_part_2'], cig: 'tripo_part_9', wisp: 'tripo_part_10', cigLength: 0.5,
@@ -950,6 +1121,13 @@ const MODELS = {
     body: 'tripo_part_0', cap: ['tripo_part_1', 'tripo_part_2', 'tripo_part_13', 'tripo_part_14', 'tripo_part_15', 'tripo_part_17'],
     cig: 'tripo_part_18', wisp: null, cigLength: 0.8,
     arms: ['tripo_part_6', 'tripo_part_7'] },   // hands only: the camo sleeves run down to the wrists
+  three: { label: 'Bagel Boy 3', urls: ['bagel-boy-3.glb', '/_blob/d9f398bb8d4257a9c6d6ec69d05e25f9'], front: 'z', boneMap: UE_BONES,
+    body: 'tripo_part_0', cap: ['tripo_part_1'], cig: 'tripo_part_14', wisp: 'tripo_part_20', cigLength: 0.8,
+    arms: ['tripo_part_15', 'tripo_part_9', 'tripo_part_4', 'tripo_part_7'],
+    // bracelets ride on the wrists; the skateboard is tucked under the left arm, which holds still
+    rigid: { tripo_part_8: 'RightHand', tripo_part_18: 'RightHand', tripo_part_13: 'LeftHand', tripo_part_19: 'LeftHand', tripo_part_3: 'LeftForeArm' },
+    still: ['LeftArm', 'LeftForeArm', 'LeftHand'],
+    dangle: ['tripo_part_10'] },   // keychain on the shorts
 };
 let M = null, modelRoot = null, loadToken = 0;
 const loadingEl = document.getElementById('loading');
@@ -975,12 +1153,15 @@ const onModel = (gltf) => {
   mixer = new THREE.AnimationMixer(root);
   if (gltf.animations[0]) { action = mixer.clipAction(gltf.animations[0]); action.play(); }
   setupGestures(root);
+  measureAxes();
   freeBody(root);
   glueCap(root);
   cleanArms(root);
+  rigidParts(root);
   seatCigarette(root);
   setupSmoke(root);
   setupSmoking(root);
+  setupDangles(root);
   loadingEl.hidden = true;
 };
 // Take the current model out and reset everything the setup steps built for it.
@@ -996,6 +1177,8 @@ function unloadModel() {
   Object.assign(mouth, { mesh: null, verts: null, base: null, data: null, frontWorld: null, centerWorld: null });
   window.hole = null;
   for (const k of Object.keys(bones)) delete bones[k];
+  for (const k of Object.keys(GA)) delete GA[k];
+  dangles.length = 0;
   scene.remove(modelRoot);
   modelRoot.traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [].concat(o.material)) { for (const v of Object.values(m)) if (v?.isTexture) v.dispose(); m.dispose(); } } });
   modelRoot = null;
@@ -1324,6 +1507,7 @@ renderer.setAnimationLoop(() => {
   updateGestures(t, dt, gesture.forced ?? (speaking || audioHold > 0), Math.max(0, mouth.open));
   smokeMouth = updateSmoking(dt, gesture.forced ?? (speaking || audioHold > 0 || gesture.energy > 0.15));
   updateLook(dt);
+  updateDangles(dt);
   controls.update();
   renderer.render(scene, camera);
 });
