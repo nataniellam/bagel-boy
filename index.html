@@ -904,7 +904,10 @@ function untangleStretchWeights(root) {
   const W = (o) => o.getWorldPosition(new THREE.Vector3());
   const chain = [['RightArm', 'RightForeArm', 'RightShoulder'], ['RightForeArm', 'RightHand', 'RightArm']].map(([a, b, c]) => {
     const A = W(bones[a].bone), B = W(bones[b].bone), axis = B.clone().sub(A), L = axis.length();
-    return { bone: bones[a].bone, next: bones[b].bone, prev: bones[c]?.bone, A, axis: axis.normalize(), L };
+    return { bone: bones[a].bone, next: bones[b].bone, prev: bones[c]?.bone, A, axis: axis.normalize(), L,
+      // where skin starts riding with the next bone (fraction of the bone's length). M.wristRide moves the
+      // forearm's earlier, so a wrist end hidden under bracelets keeps its place under them as the arm stretches
+      ride: b === 'RightHand' && M.wristRide ? [M.wristRide, M.wristRide + 0.15] : [0.85, 1.02] };
   });
   const v = new THREE.Vector3(); let moved = 0;
   root.updateMatrixWorld(true);
@@ -920,7 +923,7 @@ function untangleStretchWeights(root) {
         m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld);
         const s = v.sub(c.A).dot(c.axis) / c.L;
         // past the joint below → the next bone; behind the joint above (inside the body) → the bone above
-        const fn = THREE.MathUtils.smoothstep(s, 0.85, 1.02), fp = jp >= 0 ? 1 - THREE.MathUtils.smoothstep(s, -0.02, 0.12) : 0;
+        const fn = THREE.MathUtils.smoothstep(s, c.ride[0], c.ride[1]), fp = jp >= 0 ? 1 - THREE.MathUtils.smoothstep(s, -0.02, 0.12) : 0;
         if (fn <= 0 && fp <= 0) continue;
         const w0 = sw.getComponent(i, k);
         const w8 = {}; for (let q = 0; q < 4; q++) { const wq = sw.getComponent(i, q); if (wq > 0) w8[si.getComponent(i, q)] = (w8[si.getComponent(i, q)] || 0) + wq; }
@@ -1037,11 +1040,22 @@ function setupSmoking(root) {
     c += 0.000002 * p.slice(0, 9).reduce((a, x) => a + x * x, 0);  // prefer smaller rotations
     // a real elbow is a hinge and a wrist barely twists: on rigs whose arm skin collapses when
     // twisted (M.hinge), keep the forearm to its bend and the hand's twist small
-    if (hinge) c += 0.002 * (p[3 + hinge.ft] ** 2 + p[3 + hinge.fs] ** 2) + 0.002 * Math.max(0, Math.abs(p[6 + hinge.ht]) - 0.35) ** 2;
+    if (hinge) {
+      // true twist (about the bone's own axis) and bend, from each joint's rotation
+      const tsw = (o, ax) => { _q.setFromEuler(_e.set(p[o], p[o + 1], p[o + 2])); const qa = [_q.x, _q.y, _q.z][ax];
+        return [2 * Math.atan2(Math.abs(qa), Math.abs(_q.w)), 2 * Math.acos(Math.min(1, Math.hypot(qa, _q.w)))]; };
+      const [fTw] = tsw(3, hinge.ft), [hTw, hBend] = tsw(6, hinge.ht);
+      c += 0.004 * fTw ** 2 + 0.004 * p[3 + hinge.fs] ** 2;          // elbow: a hinge
+      c += 0.01 * Math.max(0, hTw - 0.35) ** 2 + 0.01 * Math.max(0, hBend - 1.05) ** 2;   // wrist: little twist, ≤ 60° bend
+    }
     // ...and as little stretch as will do (M.hinge rigs: stretch the forearm rather than the upper arm,
     // so the elbow stays near his side instead of jutting out in front)
     c += hinge ? 0.004 * (p[9] - 1) ** 2 + 0.0003 * (p[10] - 1) ** 2 : 0.0004 * ((p[9] - 1) ** 2 + (p[10] - 1) ** 2);
-    if (hinge) c += 0.05 * Math.max(0, d.y) ** 2;                      // and firmly never tilted up
+    if (hinge) {
+      c += 0.05 * Math.max(0, d.y) ** 2;                                // firmly never tilted up
+      c += 0.02 * Math.max(0, 0.6 - d.dot(front)) ** 2;                 // pointing out of the mouth, not into the hole
+      c += 2 * Math.max(0, target.dot(front) + 0.03 - tp.dot(front)) ** 2;   // lit end well in front of the face
+    }
     return c;
   };
   const hinge = M.hinge && { ft: GA.RightForeArm.twist[0], fs: GA.RightForeArm.side[0], ht: GA.RightHand.twist[0] };
@@ -1176,7 +1190,7 @@ const MODELS = {
     arms: ['tripo_part_15', 'tripo_part_9', 'tripo_part_4', 'tripo_part_7'],
     // bracelets ride on the wrists; the skateboard is tucked under the left arm, which holds still
     rigid: { tripo_part_8: 'RightHand', tripo_part_18: 'RightHand', tripo_part_13: 'LeftHand', tripo_part_19: 'LeftHand', tripo_part_3: 'LeftForeArm' },
-    still: ['LeftArm', 'LeftForeArm', 'LeftHand'], hinge: true,
+    still: ['LeftArm', 'LeftForeArm', 'LeftHand'], hinge: true, wristRide: 0.5,
     dangle: ['tripo_part_10'] },   // keychain on the shorts
 };
 let M = null, modelRoot = null, loadToken = 0;
@@ -1250,7 +1264,7 @@ function loadModel(key) {
   })(0);
 }
 window.loadModel = loadModel;
-window.viewer = { THREE, scene, camera, controls, get root() { return modelRoot; } };   // handy in devtools
+window.viewer = { THREE, scene, camera, controls, cigEnds, get root() { return modelRoot; } };   // handy in devtools
 
 // ---------- model switcher ----------
 const modelBtns = [...document.querySelectorAll('#modelRow [data-model]')];
