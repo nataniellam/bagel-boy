@@ -23,6 +23,7 @@
   #bubble.on { opacity: 1; }
   .row { display: flex; gap: 8px; }
   .row + .row { margin-top: 8px; }
+  .row[hidden] + .row { margin-top: 0; }
   input[type=text] { flex: 1; font: inherit; font-size: 16px; padding: 10px 12px;
     border: 2px solid var(--ink); border-radius: 10px; min-width: 0; }
   button, label.btn { font: inherit; font-weight: 700; font-size: 14px; padding: 10px 14px;
@@ -62,7 +63,7 @@
 <div id="loading">Loading the bagel…</div>
 <div id="bubble"></div>
 <div id="panel">
-  <div class="row">
+  <div class="row" id="sayRow" hidden>
     <input id="line" type="text" value="Yo! Fresh bagels, every morning. Come through." aria-label="What should the mascot say?">
     <button id="say" class="primary">Say it</button>
   </div>
