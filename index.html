@@ -414,11 +414,11 @@ function glueCap(root) {
 // It is then skinned rigidly to the hand so it moves with the gestures.
 const CIGARETTE_LENGTH = 0.5;
 const cigEnds = { filter: new THREE.Object3D(), tip: new THREE.Object3D() };   // fraction of the model's original cigarette length
-// ---------- arms without the dark ink outlines ----------
+// ---------- arms and hands without the dark ink outlines ----------
 // The arms share the model's single texture, so instead of editing it they get their own copy of the
 // material whose shader repaints dark texels (the ink lines) in the arm's own skin tone. Light parts
 // of the texture, and every other part of the model, are untouched.
-const ARM_PARTS = ['tripo_part_3', 'tripo_part_4'];          // left arm, right arm
+const ARM_PARTS = ['tripo_part_3', 'tripo_part_4', 'tripo_part_new_2', 'tripo_part_new_0'];   // left/right arm, left/right hand
 function cleanArms(root) {
   const arms = ARM_PARTS.map(n => root.getObjectByName(n)).filter(Boolean);
   if (!arms.length) return;
